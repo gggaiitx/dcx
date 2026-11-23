@@ -329,7 +329,7 @@ pub fn default_categories() -> Vec<Category> {
             "音视频",
             &[
                 "mp3", "wav", "flac", "aac", "m4a", "ogg", "wma", "mp4", "mkv", "avi", "mov",
-                "wmv", "flv", "webm", "m4v", "ts", "m4p", "mid", "aiff",
+                "wmv", "flv", "webm", "m4v", "m2ts", "mts", "m4p", "mid", "aiff",
             ],
         ),
         Category::new(

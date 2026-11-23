@@ -119,6 +119,14 @@ extern "system" {
     ) -> isize;
     fn SHBrowseForFolderW(info: *mut BrowseInfoW) -> *mut core::ffi::c_void;
     fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, path: *mut u16) -> i32;
+    fn SHOpenWithDialog(hwnd: isize, info: *const OpenAsInfo) -> i32;
+    fn SHObjectProperties(
+        hwnd: isize,
+        object_type: u32,
+        name: *const u16,
+        page: *const u16,
+    ) -> i32;
+    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
 }
 
 #[link(name = "ole32")]
@@ -292,7 +300,7 @@ pub fn pick_folder() -> Option<String> {
     unsafe {
         CoInitializeEx(core::ptr::null_mut(), COINIT_APARTMENTTHREADED);
     }
-    let title = dcx_win32::wide("选择要加入检索范围的文件夹");
+    let title = dcx_win32::wide("选择要加入检索范围的目录");
     let mut display = [0u16; 260];
     let mut info = BrowseInfoW {
         hwnd_owner: 0,
@@ -415,6 +423,152 @@ pub fn open_file(path: &Path) {
             core::ptr::null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// `SHOpenWithDialog`'s `OPENASINFO`.
+#[repr(C)]
+struct OpenAsInfo {
+    file: *const u16,
+    class: *const u16,
+    flags: u32,
+}
+
+/// `SHFILEOPSTRUCTW`. The `from` buffer must be double-NUL terminated.
+#[repr(C)]
+struct ShFileOpStructW {
+    hwnd: isize,
+    func: u32,
+    from: *const u16,
+    to: *const u16,
+    flags: u16,
+    any_operations_aborted: i32,
+    name_mappings: *mut core::ffi::c_void,
+    progress_title: *const u16,
+}
+
+/// Owner for shell dialogs. The search window is topmost, so a dialog created
+/// with a NULL owner can end up behind it — which reads as "the menu item does
+/// nothing".
+fn dialog_owner() -> isize {
+    find_window(crate::app::WIN_TITLE)
+}
+
+/// The shell's "Open with" picker. `ShellExecuteW("openas")` is not a
+/// registered verb for most file types and simply returned an error, so the
+/// old implementation looked like a dead menu item.
+pub fn show_open_with(path: &Path) -> bool {
+    const OAIF_ALLOW_REGISTRATION: u32 = 0x0001;
+    let file = dcx_win32::wide(&path.to_string_lossy());
+    let info = OpenAsInfo {
+        file: file.as_ptr(),
+        class: core::ptr::null(),
+        flags: OAIF_ALLOW_REGISTRATION,
+    };
+    // S_OK when the dialog was shown; a cancel comes back as a failure HRESULT,
+    // which must not fall through to the rundll32 path.
+    if unsafe { SHOpenWithDialog(dialog_owner(), &info) } >= 0 {
+        return true;
+    }
+    let exe = dcx_win32::wide("rundll32.exe");
+    let args = dcx_win32::wide(&format!(
+        "shell32.dll,OpenAs_RunDLL \"{}\"",
+        path.to_string_lossy()
+    ));
+    let result = unsafe {
+        ShellExecuteW(
+            0,
+            core::ptr::null(),
+            exe.as_ptr(),
+            args.as_ptr(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result as isize > 32
+}
+
+/// The file's property sheet, via the shell API rather than the `properties`
+/// verb (which depends on the type's verb registration).
+pub fn show_properties(path: &Path) -> bool {
+    const SHOP_FILEPATH: u32 = 0x2;
+    let file = dcx_win32::wide(&path.to_string_lossy());
+    if unsafe { SHObjectProperties(dialog_owner(), SHOP_FILEPATH, file.as_ptr(), core::ptr::null()) }
+        != 0
+    {
+        return true;
+    }
+    let verb = dcx_win32::wide("properties");
+    let result = unsafe {
+        ShellExecuteW(
+            0,
+            verb.as_ptr(),
+            file.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result as isize > 32
+}
+
+/// Move one file to the recycle bin (`FOF_ALLOWUNDO`). Returns false on any
+/// error so the caller can say so instead of pretending the row disappeared
+/// for a reason.
+pub fn recycle(path: &str) -> bool {
+    const FO_DELETE: u32 = 0x0003;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    let mut from: Vec<u16> = path.encode_utf16().collect();
+    from.push(0);
+    from.push(0);
+    let mut op = ShFileOpStructW {
+        hwnd: 0,
+        func: FO_DELETE,
+        from: from.as_ptr(),
+        to: core::ptr::null(),
+        flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        any_operations_aborted: 0,
+        name_mappings: core::ptr::null_mut(),
+        progress_title: core::ptr::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    code == 0 && op.any_operations_aborted == 0
+}
+
+/// Open the containing folder in Windows Terminal, falling back to cmd.exe on
+/// systems without `wt.exe`.
+pub fn open_terminal(dir: &Path) {
+    let op = dcx_win32::wide("open");
+    let wt = dcx_win32::wide("wt.exe");
+    let args = dcx_win32::wide(&format!("-d \"{}\"", dir.to_string_lossy()));
+    let result = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            wt.as_ptr(),
+            args.as_ptr(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value > 32 on success.
+    if result as isize <= 32 {
+        let cmd = dcx_win32::wide("cmd.exe");
+        let args = dcx_win32::wide(&format!("/k cd /d \"{}\"", dir.to_string_lossy()));
+        unsafe {
+            ShellExecuteW(
+                0,
+                core::ptr::null(),
+                cmd.as_ptr(),
+                args.as_ptr(),
+                core::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 }
 

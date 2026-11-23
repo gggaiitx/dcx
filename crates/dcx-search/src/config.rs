@@ -67,7 +67,6 @@ pub struct UiCfg {
     /// "name" | "content".
     pub last_mode: String,
     pub last_scope: String,
-    pub last_category: String,
     pub window_w: f32,
     pub window_h: f32,
     /// Physical-pixel top-left, written only while `activation.show_on` is
@@ -78,14 +77,16 @@ pub struct UiCfg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_y: Option<i32>,
     /// Result-table column widths in points. The time column takes whatever is
-    /// left, so only the first three are stored.
+    /// left, so only the fixed columns are stored.
     #[serde(default = "default_col_name")]
     pub col_name_w: f32,
     #[serde(default = "default_col_path")]
     pub col_path_w: f32,
     #[serde(default = "default_col_size")]
     pub col_size_w: f32,
-    /// "" (score order) | "name" | "path" | "size" | "mtime"
+    #[serde(default = "default_col_type")]
+    pub col_type_w: f32,
+    /// "" (score order) | "name" | "path" | "type" | "size" | "mtime"
     #[serde(default)]
     pub sort_by: String,
     #[serde(default)]
@@ -102,6 +103,10 @@ fn default_col_path() -> f32 {
 
 fn default_col_size() -> f32 {
     90.0
+}
+
+fn default_col_type() -> f32 {
+    96.0
 }
 
 impl Default for Config {
@@ -173,7 +178,6 @@ impl Default for UiCfg {
         UiCfg {
             last_mode: "name".into(),
             last_scope: "computer".into(),
-            last_category: "all".into(),
             window_w: 880.0,
             window_h: 620.0,
             window_x: None,
@@ -181,6 +185,7 @@ impl Default for UiCfg {
             col_name_w: default_col_name(),
             col_path_w: default_col_path(),
             col_size_w: default_col_size(),
+            col_type_w: default_col_type(),
             sort_by: String::new(),
             sort_desc: false,
         }
@@ -237,6 +242,7 @@ impl Config {
         if self.activation.hotkey.trim().is_empty() {
             self.activation.hotkey = "Alt+s".to_string();
         }
+        self.ui.col_type_w = self.ui.col_type_w.clamp(56.0, 240.0);
         // Relative roots are meaningless to `WalkBuilder` (they resolve against
         // whatever cwd the app happens to have) and were never intended. An
         // absolute root that is *temporarily* missing — a sleeping network
@@ -282,5 +288,61 @@ impl Config {
 
     pub fn max_file_size(&self) -> u64 {
         (self.content.max_file_size_mb as u64).saturating_mul(1024 * 1024)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_ui_section_gets_new_column_defaults() {
+        // A search.toml written before the type column existed must keep
+        // working: every new field is `#[serde(default)]`.
+        let text = r#"
+[ui]
+last_mode = "content"
+last_scope = "computer"
+last_category = "all"
+"#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.ui.col_type_w, 96.0);
+        assert_eq!(cfg.ui.col_name_w, 280.0);
+    }
+
+    #[test]
+    fn dropped_column_settings_do_not_break_old_files() {
+        // 0.1.5 shipped [ui] show_*/type_fmt/size_unit/time_fmt; the settings
+        // were removed, so an existing file still carrying them must load.
+        let text = r#"
+[ui]
+show_type = false
+show_size = true
+show_mtime = false
+type_fmt = "ext"
+size_unit = "mb"
+time_fmt = "rel"
+col_type_w = 120.0
+"#;
+        let cfg: Config = toml::from_str(text).unwrap();
+        assert_eq!(cfg.ui.col_type_w, 120.0);
+    }
+
+    #[test]
+    fn column_widths_round_trip() {
+        let mut cfg = Config::default();
+        cfg.ui.col_type_w = 120.0;
+        cfg.ui.col_name_w = 300.0;
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg, back);
+    }
+
+    #[test]
+    fn repair_clamps_the_type_column() {
+        let mut cfg = Config::default();
+        cfg.ui.col_type_w = 9999.0;
+        cfg.repair();
+        assert_eq!(cfg.ui.col_type_w, 240.0);
     }
 }

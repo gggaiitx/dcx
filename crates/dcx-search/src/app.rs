@@ -8,7 +8,7 @@
 use crate::config::Config;
 use crate::index::{self, Index, Volume};
 use crate::model::{Ev, Mode, Query, ScopeSel};
-use crate::view::{self, Action, Skin, ViewState};
+use crate::view::{self, Action, Skin, TablePrefs, ViewState};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -349,6 +349,11 @@ pub struct App {
     /// first pass may have been answered by a partially built index.
     rerun: bool,
     last_rebuild: Option<Instant>,
+    /// Cached skin. `Skin::system()` reads HKCU on every call, and the frame
+    /// loop used to call it 8–30 times a second for a value that changes when
+    /// the user flips the system theme, not per frame.
+    skin: Skin,
+    skin_at: Instant,
 }
 
 fn scope_from_key(key: &str, vols: &[Volume], custom: &[String]) -> ScopeSel {
@@ -425,7 +430,10 @@ impl App {
             items,
             mode,
             scope,
-            [cfg.ui.col_name_w, cfg.ui.col_path_w, cfg.ui.col_size_w],
+            // Category is deliberately not restored: a chip left on e.g.
+            // 「其他」 in one session made every later search look empty.
+            "all".to_string(),
+            TablePrefs::from_config(&cfg),
             (
                 crate::view::SortCol::from_key(&cfg.ui.sort_by),
                 cfg.ui.sort_desc,
@@ -467,6 +475,8 @@ impl App {
             scope_sig: scope_signature(&cfg),
             rerun: false,
             last_rebuild: None,
+            skin: Skin::system(),
+            skin_at: Instant::now(),
         }
     }
 
@@ -583,11 +593,13 @@ impl App {
     fn submit(&mut self) {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.view.busy = true;
-        self.view.hits.clear();
-        self.view.file_paths.clear();
-        self.view.selected = None;
+        self.view.clear_hits();
         self.view.partial = false;
         self.view.status_note = None;
+        self.view.query_scanned = 0;
+        self.view.query_total = 0;
+        self.view.skipped_size = 0;
+        self.view.skipped_binary = 0;
         let q = Query {
             gen,
             mode: self.view.mode,
@@ -613,16 +625,39 @@ impl App {
         self.view.busy = false;
     }
 
+    /// Execute the pending recycle-bin delete. The only write path in the app;
+    /// reached from the confirmation card's button or Enter on an open card.
+    fn confirm_delete(&mut self) {
+        let Some(path) = self.view.pending_delete.take() else {
+            return;
+        };
+        if crate::win::recycle(&path) {
+            if let Ok(mut index) = self.engine.index.write() {
+                // A folder takes its subtree with it; `remove_prefix` keeps the
+                // prefix row, so both calls are needed.
+                index.remove(&path);
+                index.remove_prefix(&path);
+            }
+            // The watcher would report this too, but dropping the rows now
+            // keeps the list honest on the same frame.
+            self.view.remove_path(&path);
+            self.view.status_note = Some("已移到回收站".into());
+            self.engine.request_save(true);
+        } else {
+            self.view.status_note = Some("删除失败：文件可能被占用".into());
+        }
+    }
+
     fn persist_ui(&mut self) {
         // Read-modify-write: the host edits `activation`/`scope`/`content` in
         // the same document, and a blind save would roll those back.
         let mut disk = Config::load();
         disk.ui.last_mode = self.view.mode.key().into();
         disk.ui.last_scope = scope_key(&self.view.scope);
-        disk.ui.last_category = self.view.category.clone();
         disk.ui.col_name_w = self.view.col_name_w;
         disk.ui.col_path_w = self.view.col_path_w;
         disk.ui.col_size_w = self.view.col_size_w;
+        disk.ui.col_type_w = self.view.col_type_w;
         disk.ui.sort_by = self
             .view
             .sort_col
@@ -653,30 +688,59 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let (esc, enter, ctrl_enter, ctrl_c, ctrl_f, ctrl_d, ctrl_1, ctrl_2, up, down, pgup, pgdn) =
-            ctx.input(|i| {
-                let m = i.modifiers;
-                (
-                    i.key_pressed(egui::Key::Escape),
-                    i.key_pressed(egui::Key::Enter),
-                    m.ctrl && i.key_pressed(egui::Key::Enter),
-                    m.ctrl && i.key_pressed(egui::Key::C),
-                    m.ctrl && i.key_pressed(egui::Key::F),
-                    m.ctrl && i.key_pressed(egui::Key::D),
-                    m.ctrl && i.key_pressed(egui::Key::Num1),
-                    m.ctrl && i.key_pressed(egui::Key::Num2),
-                    i.key_pressed(egui::Key::ArrowUp),
-                    i.key_pressed(egui::Key::ArrowDown),
-                    i.key_pressed(egui::Key::PageUp),
-                    i.key_pressed(egui::Key::PageDown),
-                )
-            });
+        let (
+            esc,
+            enter,
+            ctrl_enter,
+            ctrl_c,
+            ctrl_f,
+            ctrl_d,
+            ctrl_1,
+            ctrl_2,
+            up,
+            down,
+            pgup,
+            pgdn,
+            del,
+        ) = ctx.input(|i| {
+            let m = i.modifiers;
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+                m.ctrl && i.key_pressed(egui::Key::Enter),
+                m.ctrl && i.key_pressed(egui::Key::C),
+                m.ctrl && i.key_pressed(egui::Key::F),
+                m.ctrl && i.key_pressed(egui::Key::D),
+                m.ctrl && i.key_pressed(egui::Key::Num1),
+                m.ctrl && i.key_pressed(egui::Key::Num2),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::PageUp),
+                i.key_pressed(egui::Key::PageDown),
+                i.key_pressed(egui::Key::Delete),
+            )
+        });
         // A focused text edit owns Ctrl+C / Ctrl+F; do not hijack clipboard.
         let focused = ctx.memory(|m| m.focused().is_some());
+
+        // The confirmation card owns the keyboard while it is open: without
+        // this, Enter would open the row behind the card instead of confirming.
+        // Enter is ignored while the query box still has the caret, so typing a
+        // query can never delete a file by accident.
+        if self.view.pending_delete.is_some() {
+            if esc {
+                self.view.pending_delete = None;
+            } else if enter && !focused {
+                self.confirm_delete();
+            }
+            return;
+        }
 
         if esc {
             if self.view.show_scope {
                 self.view.show_scope = false;
+            } else if self.view.show_type_menu {
+                self.view.show_type_menu = false;
             } else if self.view.busy {
                 self.cancel();
             } else {
@@ -729,6 +793,13 @@ impl App {
                 }
             }
         }
+        // Delete never fires while the query box owns the caret: there it is
+        // ordinary text editing. It only *asks*; the card confirms.
+        if del && !focused && self.view.pending_delete.is_none() {
+            if let Some(h) = self.view.selected.and_then(|i| self.view.hits.get(i)) {
+                self.view.pending_delete = Some(h.path.clone());
+            }
+        }
         let len = self.view.hits.len();
         if len > 0 {
             // With no selection yet, any arrow key selects the first row.
@@ -759,9 +830,13 @@ impl App {
             return;
         }
         self.view.mode = mode;
-        self.view.hits.clear();
-        self.view.file_paths.clear();
-        self.view.selected = None;
+        // 目录 has no content to scan; keeping the chip active under 内容
+        // would leave an always-empty list with no explanation.
+        if mode == Mode::Content && self.view.category == "folder" {
+            self.view.category = "all".to_string();
+            self.view.status_note = Some("已退出「目录」分类：目录没有内容可检索".into());
+        }
+        self.view.clear_hits();
         self.cfg_dirty = Some(Instant::now());
     }
 
@@ -773,13 +848,11 @@ impl App {
             let Ok(ev) = self.ev_rx.try_recv() else { break };
             match ev {
                 Ev::Batch { gen: g, hits } if g == gen => {
-                    if self.view.selected.is_none() && !hits.is_empty() {
+                    let over = self.view.push_results(hits, self.cfg.content.max_results);
+                    self.view.partial |= over;
+                    if self.view.selected.is_none() && !self.view.hits.is_empty() {
                         self.view.selected = Some(0);
                     }
-                    for h in &hits {
-                        self.view.file_paths.insert(h.path.clone());
-                    }
-                    self.view.hits.extend(hits);
                     changed = true;
                 }
                 Ev::Batch { .. } => {}
@@ -803,6 +876,15 @@ impl App {
                         }
                     }
                 }
+                Ev::QueryProgress {
+                    gen: g,
+                    scanned,
+                    total,
+                } if g == gen => {
+                    self.view.query_scanned = scanned;
+                    self.view.query_total = total;
+                }
+                Ev::QueryProgress { .. } => {}
                 Ev::Done {
                     gen: g,
                     partial,
@@ -814,12 +896,11 @@ impl App {
                     self.view.partial |= partial;
                     self.view.elapsed_ms = stats.elapsed_ms;
                     self.view.scanned = stats.scanned.max(self.view.scanned);
-                    // Score order is only the default; a clicked column wins.
-                    if self.view.sort_col.is_some() {
-                        self.view.sort_hits();
-                    } else {
-                        self.view.hits.sort_by(|a, b| b.score.cmp(&a.score));
-                    }
+                    self.view.skipped_size = stats.skipped_size;
+                    self.view.skipped_binary = stats.skipped_binary;
+                    // Re-derive rows (suffix filter, counts) and order: score
+                    // order is the default, a clicked column wins.
+                    self.view.refresh_visible();
                     changed = true;
                     if self.view.selected.is_none() && !self.view.hits.is_empty() {
                         self.view.selected = Some(0);
@@ -864,9 +945,7 @@ impl App {
                         self.engine.rebuild(&self.cfg);
                         self.generation.fetch_add(1, Ordering::SeqCst);
                         self.view.busy = false;
-                        self.view.hits.clear();
-                        self.view.file_paths.clear();
-                        self.view.selected = None;
+                        self.view.clear_hits();
                         self.view.status_note = Some(format!("{reason}，已重建索引"));
                         self.rerun = !self.view.text.trim().is_empty();
                     }
@@ -875,23 +954,10 @@ impl App {
             }
         }
         // Keep at most max_results rows even if several batches arrive together.
-        let cap = self.cfg.content.max_results;
-        if self.view.hits.len() > cap {
-            self.view.hits.truncate(cap);
+        // The cap applies to the full set, so a suffix filter cannot be starved
+        // by rows it would have hidden.
+        if changed && self.view.trim_to(self.cfg.content.max_results) {
             self.view.partial = true;
-            changed = true;
-            if self.view.mode == Mode::Content {
-                // Dropping rows also drops their files from the status count.
-                self.view.file_paths = self
-                    .view
-                    .hits
-                    .iter()
-                    .map(|h| h.path.clone())
-                    .collect();
-            }
-        }
-        if changed && self.view.sort_col.is_some() {
-            self.view.sort_hits();
         }
         if self.view.selected.is_none() && !self.view.hits.is_empty() {
             self.view.selected = Some(0);
@@ -911,6 +977,48 @@ impl App {
                         crate::win::reveal_file(std::path::Path::new(&h.path));
                     }
                 }
+                Action::OpenWith(i) => {
+                    if let Some(h) = self.view.hits.get(i) {
+                        // `openas` is not a registered verb for most files, so
+                        // ShellExecuteW used to fail silently; the shell's own
+                        // dialog API is the supported way to ask.
+                        if !crate::win::show_open_with(std::path::Path::new(&h.path)) {
+                            self.view.status_note = Some("无法打开「打开方式」".into());
+                        }
+                    }
+                }
+                Action::Properties(i) => {
+                    if let Some(h) = self.view.hits.get(i) {
+                        if !crate::win::show_properties(std::path::Path::new(&h.path)) {
+                            self.view.status_note = Some("无法显示属性".into());
+                        }
+                    }
+                }
+                Action::AskDelete(i) => {
+                    if let Some(h) = self.view.hits.get(i) {
+                        self.view.pending_delete = Some(h.path.clone());
+                        // Hand the keyboard to the card: the query box must not
+                        // keep swallowing Enter while the card is open.
+                        ctx.memory_mut(|m| m.stop_text_input());
+                    }
+                }
+                Action::CancelDelete => self.view.pending_delete = None,
+                Action::ConfirmDelete => self.confirm_delete(),
+                Action::OpenTerminal(i) => {
+                    if let Some(h) = self.view.hits.get(i) {
+                        // For a folder the useful working directory is the
+                        // folder itself, not its parent.
+                        let dir = if h.is_dir {
+                            std::path::PathBuf::from(&h.path)
+                        } else {
+                            std::path::Path::new(&h.path)
+                                .parent()
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                        };
+                        crate::win::open_terminal(&dir);
+                    }
+                }
                 Action::Copy(i) => {
                     if let Some(h) = self.view.hits.get(i) {
                         ctx.output_mut(|o| o.copied_text = h.path.clone());
@@ -927,11 +1035,24 @@ impl App {
                 }
                 Action::CopyDir(i) => {
                     if let Some(h) = self.view.hits.get(i) {
-                        let dir = std::path::Path::new(&h.path)
-                            .parent()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_default();
+                        // For a folder "its directory" is the folder itself.
+                        let dir = if h.is_dir {
+                            h.path.clone()
+                        } else {
+                            std::path::Path::new(&h.path)
+                                .parent()
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        };
                         ctx.output_mut(|o| o.copied_text = dir);
+                    }
+                }
+                Action::CopyHitLine(i) => {
+                    if let Some(h) = self.view.hits.get(i) {
+                        // `preview` is the line itself (truncated at 240 chars),
+                        // without the "第 N 行 · " gutter added for display.
+                        ctx.output_mut(|o| o.copied_text = h.preview.clone());
+                        self.view.status_note = Some("已复制命中行".into());
                     }
                 }
                 Action::Cancel => self.cancel(),
@@ -946,7 +1067,7 @@ impl App {
         }
     }
 
-    /// "选择文件夹…" in the scope popup: remember the folder in `search.toml`,
+    /// "选择目录…" in the scope popup: remember the folder in `search.toml`,
     /// switch to it and rebuild, because the index did not necessarily cover it
     /// (a UNC share is not part of any local volume).
     fn add_custom_root(&mut self) {
@@ -970,9 +1091,7 @@ impl App {
         self.cfg_stamp = Config::stamp();
         self.refresh_scope_items();
         self.view.scope = ScopeSel::Path(path);
-        self.view.hits.clear();
-        self.view.file_paths.clear();
-        self.view.selected = None;
+        self.view.clear_hits();
         self.view.busy = false;
         self.engine.rebuild(&self.cfg);
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -1027,6 +1146,13 @@ impl eframe::App for App {
                 let old = self.cfg.clone();
                 self.cfg = Config::load();
                 self.cfg_stamp = st;
+                // Column visibility/format are edited by this process and (in
+                // future) by the settings centre; adopt the file when we are
+                // not the one dragging.
+                self.view.col_name_w = self.cfg.ui.col_name_w;
+                self.view.col_path_w = self.cfg.ui.col_path_w;
+                self.view.col_type_w = self.cfg.ui.col_type_w;
+                self.view.col_size_w = self.cfg.ui.col_size_w;
                 let new_sig = scope_signature(&self.cfg);
                 self.refresh_scope_items();
                 if new_sig != self.scope_sig {
@@ -1036,9 +1162,7 @@ impl eframe::App for App {
                     self.engine.rebuild(&self.cfg);
                     self.generation.fetch_add(1, Ordering::SeqCst);
                     self.view.busy = false;
-                    self.view.hits.clear();
-                    self.view.file_paths.clear();
-                    self.view.selected = None;
+                    self.view.clear_hits();
                     self.view.status_note = Some("检索范围已更新，正在重建索引…".into());
                     self.rerun = !self.view.text.trim().is_empty();
                 } else if old.content != self.cfg.content && !self.view.text.trim().is_empty() {
@@ -1080,7 +1204,11 @@ impl eframe::App for App {
         }
 
         self.view.indexing = self.engine.indexing.load(Ordering::SeqCst);
-        let skin = Skin::system();
+        if self.skin_at.elapsed() >= Duration::from_secs(2) {
+            self.skin = Skin::system();
+            self.skin_at = Instant::now();
+        }
+        let skin = self.skin;
         let actions = egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(skin.bg))
             .show(ctx, |ui| view::draw(ui, &mut self.view, &skin))

@@ -108,10 +108,41 @@ pub fn roots_for(scope: &ScopeSel, cfg: &Config, vols: &[Volume]) -> Vec<String>
                     roots.push(custom.clone());
                 }
             }
+            // Both Start Menus sit inside hidden trees (`AppData`, `ProgramData`),
+            // so pruning hidden directories made every installed app unfindable
+            // by name. Walking the menu *as its own root* reaches the shortcuts
+            // without re-opening the 145k-entry AppData tree: a root is depth 0
+            // and never hidden-skipped.
+            if !cfg.scope.include_hidden {
+                for extra in start_menu_roots() {
+                    if !roots.iter().any(|r| r.eq_ignore_ascii_case(&extra)) {
+                        roots.push(extra);
+                    }
+                }
+            }
             roots
         }
         ScopeSel::Path(p) => vec![p.clone()],
     }
+}
+
+/// `<user>\AppData\Roaming\Microsoft\Windows\Start Menu` and its machine-wide
+/// twin under `ProgramData`. Kept as strings so they can join the walk roots.
+fn start_menu_roots() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let p = Path::new(&appdata).join("Microsoft").join("Windows").join("Start Menu");
+        if p.is_dir() {
+            out.push(p.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        let p = Path::new(&pd).join("Microsoft").join("Windows").join("Start Menu");
+        if p.is_dir() {
+            out.push(p.to_string_lossy().into_owned());
+        }
+    }
+    out
 }
 
 pub fn fnv1a(s: &str) -> u64 {
@@ -135,7 +166,9 @@ pub fn ext_hash(ext: &str) -> u32 {
 // corrupt/old file simply falls back to a full walk.
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"DCXIDX01";
-const SNAPSHOT_VERSION: u32 = 1;
+/// 2: each row carries a one-byte flag word (bit 0 = directory). Version 1
+/// files store files only, so they are rejected and rebuilt once.
+const SNAPSHOT_VERSION: u32 = 2;
 const MAX_PATH_BYTES: u32 = 64 * 1024;
 const MAX_ENTRIES: u64 = 5_000_000;
 
@@ -168,6 +201,13 @@ pub fn snapshot_signature(cfg: &Config, vols: &[Volume]) -> u64 {
     }
     text.push(if cfg.scope.include_hidden { '1' } else { '0' });
     text.push(if cfg.scope.follow_links { '1' } else { '0' });
+    // Bump when the *contents* of the index change meaning, so an old snapshot
+    // does not stay valid until it ages out.
+    // 2: hidden directories are pruned (they used to be walked).
+    // 3: the two Start Menus are walked as their own roots, so installed apps
+    //    are findable again by name.
+    // 4: directories are indexed as rows of their own (目录 category).
+    text.push_str("|index-layout-4");
     fnv1a(&text)
 }
 
@@ -194,6 +234,9 @@ pub fn save_snapshot(index: &Index, path: &Path, signature: u64) -> std::io::Res
             continue;
         }
         out.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        // Bit 0 = directory. A rename or a reload must not turn a folder row
+        // into a suffix-less "file".
+        out.write_all(&[if entry.is_dir { 1u8 } else { 0u8 }])?;
         out.write_all(bytes)?;
     }
     out.flush()?;
@@ -229,10 +272,11 @@ pub fn load_snapshot(path: &Path, expect_signature: u64) -> Option<(Index, u64, 
         if len == 0 || len > MAX_PATH_BYTES {
             return None;
         }
+        let flags = read_u8(&mut input)?;
         let mut bytes = vec![0u8; len as usize];
         input.read_exact(&mut bytes).ok()?;
         let path = String::from_utf8(bytes).ok()?;
-        index.add(&path);
+        index.add_kind(&path, flags & 1 != 0);
     }
     let entries = index.len();
     if entries == 0 {
@@ -245,6 +289,12 @@ fn read_u32(input: &mut impl Read) -> Option<u32> {
     let mut buf = [0u8; 4];
     input.read_exact(&mut buf).ok()?;
     Some(u32::from_le_bytes(buf))
+}
+
+fn read_u8(input: &mut impl Read) -> Option<u8> {
+    let mut buf = [0u8; 1];
+    input.read_exact(&mut buf).ok()?;
+    Some(buf[0])
 }
 
 fn read_u64(input: &mut impl Read) -> Option<u64> {
@@ -261,6 +311,9 @@ pub struct Entry {
     pub name_len: u32,
     pub ext: u32,
     pub dead: bool,
+    /// Directory row. Directories are indexed for name search only: `ext` is
+    /// forced to 0 and no content query ever treats one as a candidate file.
+    pub is_dir: bool,
 }
 
 pub struct Index {
@@ -299,6 +352,21 @@ impl Index {
         std::str::from_utf8(&self.pool[a..b]).unwrap_or("")
     }
 
+    /// Live-entry probe used by the watcher: a folder removal arrives without
+    /// saying whether the path was a file or a directory, and only the latter
+    /// needs the whole subtree dropped.
+    pub fn is_dir_path(&self, path: &str) -> bool {
+        let key = fnv1a(path);
+        self.by_path
+            .get(&key)
+            .map(|v| {
+                v.iter().any(|&i| {
+                    !self.entries[i].dead && self.entries[i].is_dir && self.path(i) == path
+                })
+            })
+            .unwrap_or(false)
+    }
+
     pub fn contains(&self, path: &str) -> bool {
         let key = fnv1a(path);
         self.by_path
@@ -307,7 +375,17 @@ impl Index {
             .unwrap_or(false)
     }
 
+    /// Add a file row.
     pub fn add(&mut self, path: &str) {
+        self.add_kind(path, false);
+    }
+
+    /// Add a directory row.
+    pub fn add_dir(&mut self, path: &str) {
+        self.add_kind(path, true);
+    }
+
+    pub fn add_kind(&mut self, path: &str, is_dir: bool) {
         if path.is_empty() || self.contains(path) {
             return;
         }
@@ -319,10 +397,16 @@ impl Index {
         self.pool.extend_from_slice(bytes);
         let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
         let name_off = off + (bytes.len() - name.len()) as u32;
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| ext_hash(&e.to_ascii_lowercase()))
-            .unwrap_or(0);
+        // A folder name may contain dots ("v1.2", "readme.backup") but that is
+        // not a suffix. Keeping it out of `ext` is what makes 目录 its own
+        // category instead of leaking into 其他 / the type column.
+        let ext = if is_dir {
+            0
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, e)| ext_hash(&e.to_ascii_lowercase()))
+                .unwrap_or(0)
+        };
         let idx = self.entries.len();
         self.entries.push(Entry {
             off,
@@ -331,6 +415,7 @@ impl Index {
             name_len: name.len() as u32,
             ext,
             dead: false,
+            is_dir,
         });
         self.by_path.entry(fnv1a(path)).or_default().push(idx);
         self.live += 1;
@@ -423,11 +508,17 @@ impl Index {
 
     /// Re-file every entry below `old` under `new` after a directory rename
     /// (drag-move in Explorer sends one event for the folder, not per child).
-    pub fn rename_prefix(&mut self, old: &str, new: &str) {
+    /// Returns how many rows moved: zero means the old folder was never in the
+    /// index (moved in from an unwatched location) and the caller has to scan
+    /// the destination instead.
+    pub fn rename_prefix(&mut self, old: &str, new: &str) -> usize {
         if old.eq_ignore_ascii_case(new) {
-            return;
+            return 0;
         }
-        let mut moved: Vec<String> = Vec::new();
+        // The row kind travels with the path: a directory that survives a
+        // rename must stay a directory, or it silently turns into a "file"
+        // with no suffix.
+        let mut moved: Vec<(String, bool)> = Vec::new();
         for i in 0..self.entries.len() {
             if self.entries[i].dead {
                 continue;
@@ -445,19 +536,24 @@ impl Index {
                 let mut next = String::with_capacity(new.len() + path.len() - old.len());
                 next.push_str(new);
                 next.push_str(&path[old.len()..]);
-                moved.push(next);
+                moved.push((next, e.is_dir));
                 self.entries[i].dead = true;
                 self.live = self.live.saturating_sub(1);
             }
         }
-        for path in moved {
-            self.add(&path);
+        let count = moved.len();
+        for (path, is_dir) in moved {
+            self.add_kind(&path, is_dir);
         }
+        count
     }
 }
 
 enum WalkItem {
-    Entry(String),
+    /// `(path, is_dir)`. Directories are indexed as well: 「目录」is a
+    /// first-class search category, so a name-only index of files cannot
+    /// answer "where is that folder".
+    Entry(String, bool),
     Error(String),
 }
 
@@ -491,6 +587,58 @@ fn hidden_by_attribute(path: &Path) -> bool {
 #[cfg(not(windows))]
 fn hidden_by_attribute(_path: &Path) -> bool {
     false
+}
+
+/// True when any parent directory of `path` is hidden or dot-prefixed.
+///
+/// `include_hidden = false` prunes hidden directories during the walk, but the
+/// watcher must apply the same rule: `ReadDirectoryChangesW` reports a file
+/// created inside AppData exactly like any other file, so without this check
+/// the index slowly refills with the tree the walk just skipped.
+///
+/// The scan stops at a configured root: a folder the user explicitly added may
+/// live *inside* AppData, and the walk indexes it from depth 0 regardless of
+/// its ancestors. The watcher has to agree, or that folder would be indexed
+/// once and then never updated.
+#[cfg(windows)]
+fn hidden_ancestor(path: &Path, roots: &[String]) -> bool {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if roots.iter().any(|r| dir_eq(dir, r)) {
+            return false;
+        }
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            return true;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+                return true;
+            }
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn hidden_ancestor(_path: &Path, _roots: &[String]) -> bool {
+    false
+}
+
+/// Case-insensitive directory equality with separators and trailing slashes
+/// normalized. A custom root may be stored as `D:/work` while the watcher
+/// reports `D:\work`.
+fn dir_eq(dir: &Path, root: &str) -> bool {
+    let d = dir.to_string_lossy().replace('/', "\\");
+    let d = d.trim_end_matches('\\');
+    let r = root.replace('/', "\\");
+    let r = r.trim_end_matches('\\');
+    !r.is_empty() && d.eq_ignore_ascii_case(r)
 }
 
 /// Kick off the cold-start walk on a background thread. Results are appended
@@ -527,13 +675,13 @@ pub fn spawn_build(
         let scanned_write = scanned.clone();
         let ev_progress = ev_tx.clone();
         let builder = std::thread::spawn(move || {
-            let mut pending: Vec<String> = Vec::with_capacity(512);
+            let mut pending: Vec<(String, bool)> = Vec::with_capacity(512);
             let mut errors: u64 = 0;
             let mut first_error: Option<String> = None;
             let mut last_progress = Instant::now();
             for item in rx {
                 match item {
-                    WalkItem::Entry(p) => pending.push(p),
+                    WalkItem::Entry(p, is_dir) => pending.push((p, is_dir)),
                     WalkItem::Error(e) => {
                         errors += 1;
                         if first_error.is_none() {
@@ -543,8 +691,8 @@ pub fn spawn_build(
                 }
                 if pending.len() >= 512 {
                     if let Ok(mut guard) = index_write.write() {
-                        for p in pending.drain(..) {
-                            guard.add(&p);
+                        for (p, is_dir) in pending.drain(..) {
+                            guard.add_kind(&p, is_dir);
                         }
                     }
                     let n = scanned_write.fetch_add(512, Ordering::Relaxed) + 512;
@@ -564,8 +712,8 @@ pub fn spawn_build(
             if !pending.is_empty() {
                 let n = pending.len() as u64;
                 if let Ok(mut guard) = index_write.write() {
-                    for p in pending.drain(..) {
-                        guard.add(&p);
+                    for (p, is_dir) in pending.drain(..) {
+                        guard.add_kind(&p, is_dir);
                     }
                 }
                 scanned_write.fetch_add(n, Ordering::Relaxed);
@@ -626,6 +774,24 @@ pub fn spawn_build(
                             return ignore::WalkState::Skip;
                         }
                         if is_dir {
+                            // `include_hidden = false` must prune hidden
+                            // *directories* too. AppData itself is hidden, but
+                            // the files inside it are not, so filtering files
+                            // alone indexed ~145k AppData entries on this
+                            // machine. Depth 0 is the configured root: a root
+                            // the user explicitly chose stays indexed even when
+                            // Explorer has it marked hidden.
+                            if !include_hidden && entry.depth() > 0 && is_hidden_path(p) {
+                                return ignore::WalkState::Skip;
+                            }
+                            // Index the folder itself, then keep descending:
+                            // skipping it here was why 目录 could never be a
+                            // category. A drive root has no file name and is
+                            // not a useful row, so it is not added.
+                            if p.file_name().is_some() {
+                                let _ = tx
+                                    .send(WalkItem::Entry(p.to_string_lossy().into_owned(), true));
+                            }
                             return ignore::WalkState::Continue;
                         }
                         if !include_hidden {
@@ -637,7 +803,7 @@ pub fn spawn_build(
                                 return ignore::WalkState::Continue;
                             }
                         }
-                        let _ = tx.send(WalkItem::Entry(p.to_string_lossy().into_owned()));
+                        let _ = tx.send(WalkItem::Entry(p.to_string_lossy().into_owned(), false));
                     }
                     Err(e) => {
                         let _ = tx.send(WalkItem::Error(e.to_string()));
@@ -749,28 +915,47 @@ pub fn spawn_watch(
             }
             match event.kind {
                 EventKind::Create(_) => {
-                    let mut add: Vec<String> = Vec::new();
+                    // (path, is_dir). A created folder is one event for the
+                    // folder plus one per child only when the children are
+                    // created separately; a dragged-in tree arrives as a single
+                    // folder event, so `add_subtree` walks it here.
+                    let mut add: Vec<(String, bool)> = Vec::new();
+                    let mut subtrees: Vec<PathBuf> = Vec::new();
                     for p in &event.paths {
-                        if p.is_dir() || excluded(p, &excludes) {
+                        if excluded(p, &excludes) {
                             continue;
                         }
-                        if !include_hidden && is_hidden_path(p) {
+                        if !include_hidden && (is_hidden_path(p) || hidden_ancestor(p, &roots)) {
                             continue;
                         }
-                        add.push(p.to_string_lossy().into_owned());
+                        if p.is_dir() {
+                            add.push((p.to_string_lossy().into_owned(), true));
+                            subtrees.push(p.clone());
+                        } else {
+                            add.push((p.to_string_lossy().into_owned(), false));
+                        }
                     }
                     if !add.is_empty() {
                         if let Ok(mut guard) = index.write() {
-                            for p in add {
-                                guard.add(&p);
+                            for (p, is_dir) in add {
+                                guard.add_kind(&p, is_dir);
                             }
                         }
+                    }
+                    for dir in subtrees {
+                        add_subtree(&index, &dir, &excludes, include_hidden);
                     }
                 }
                 EventKind::Remove(notify::event::RemoveKind::Folder) => {
                     if let Ok(mut guard) = index.write() {
                         for p in &event.paths {
-                            guard.remove_prefix(&p.to_string_lossy());
+                            let s = p.to_string_lossy();
+                            // The folder row itself, then everything below it:
+                            // `remove_prefix` deliberately keeps the prefix
+                            // path, so both calls are needed once folders are
+                            // index rows of their own.
+                            guard.remove(&s);
+                            guard.remove_prefix(&s);
                         }
                     }
                 }
@@ -804,11 +989,12 @@ pub fn spawn_watch(
                                     new,
                                     &excludes,
                                     include_hidden,
+                                    &roots,
                                 );
                             } else if let Some(new) = event.paths.first() {
                                 // A move-in from outside the watched roots only
                                 // produces the destination half.
-                                add_if_indexable(&index, new, &excludes, include_hidden);
+                                add_if_indexable(&index, new, &excludes, include_hidden, &roots);
                             }
                         }
                         RenameMode::Both => {
@@ -819,6 +1005,7 @@ pub fn spawn_watch(
                                     &event.paths[1],
                                     &excludes,
                                     include_hidden,
+                                    &roots,
                                 );
                             }
                         }
@@ -830,6 +1017,7 @@ pub fn spawn_watch(
                                     &event.paths[1],
                                     &excludes,
                                     include_hidden,
+                                    &roots,
                                 );
                             } else {
                                 pending_name = event.paths.clone();
@@ -858,15 +1046,71 @@ fn add_if_indexable(
     path: &Path,
     excludes: &[String],
     include_hidden: bool,
+    roots: &[String],
 ) {
-    if path.is_dir() || excluded(path, excludes) {
+    if excluded(path, excludes) {
         return;
     }
-    if !include_hidden && is_hidden_path(path) {
+    if !include_hidden && (is_hidden_path(path) || hidden_ancestor(path, roots)) {
+        return;
+    }
+    if path.is_dir() {
+        let s = path.to_string_lossy().into_owned();
+        if let Ok(mut guard) = index.write() {
+            guard.add_dir(&s);
+        }
+        add_subtree(index, path, excludes, include_hidden);
         return;
     }
     if let Ok(mut guard) = index.write() {
         guard.add(&path.to_string_lossy());
+    }
+}
+
+/// Index a folder and everything under it. `ReadDirectoryChangesW` reports a
+/// moved-in or freshly created directory as a single event, so without this
+/// walk every file below it stays invisible until the next full rebuild.
+///
+/// Iterative and capped: an enormous tree must not stall the watcher thread
+/// long enough to overflow its buffer (which would cost a full rebuild anyway).
+fn add_subtree(
+    index: &Arc<RwLock<Index>>,
+    root: &Path,
+    excludes: &[String],
+    include_hidden: bool,
+) {
+    const MAX_ITEMS: usize = 20_000;
+    let mut items: Vec<(String, bool)> = vec![(root.to_string_lossy().into_owned(), true)];
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if items.len() >= MAX_ITEMS {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if items.len() >= MAX_ITEMS {
+                break;
+            }
+            let p = entry.path();
+            if excluded(&p, excludes) {
+                continue;
+            }
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if !include_hidden && is_hidden_path(&p) {
+                continue;
+            }
+            if is_dir {
+                stack.push(p.clone());
+            }
+            items.push((p.to_string_lossy().into_owned(), is_dir));
+        }
+    }
+    if let Ok(mut guard) = index.write() {
+        for (p, is_dir) in items {
+            guard.add_kind(&p, is_dir);
+        }
     }
 }
 
@@ -878,21 +1122,30 @@ fn apply_rename(
     new: &Path,
     excludes: &[String],
     include_hidden: bool,
+    roots: &[String],
 ) {
     if new.is_dir() {
         let drop_subtree = excluded(new, excludes) || (!include_hidden && is_hidden_path(new));
+        let mut moved = 0;
         if let Ok(mut guard) = index.write() {
             if drop_subtree {
-                guard.remove_prefix(&old.to_string_lossy());
+                let o = old.to_string_lossy();
+                guard.remove(&o);
+                guard.remove_prefix(&o);
             } else {
-                guard.rename_prefix(&old.to_string_lossy(), &new.to_string_lossy());
+                moved = guard.rename_prefix(&old.to_string_lossy(), &new.to_string_lossy());
             }
+        }
+        // Nothing under `old` was indexed: the folder was moved in from a
+        // location outside the watch roots, so the rename had no source rows.
+        if moved == 0 && !drop_subtree {
+            add_if_indexable(index, new, excludes, include_hidden, roots);
         }
     } else {
         if let Ok(mut guard) = index.write() {
             guard.remove(&old.to_string_lossy());
         }
-        add_if_indexable(index, new, excludes, include_hidden);
+        add_if_indexable(index, new, excludes, include_hidden, roots);
     }
 }
 
@@ -904,7 +1157,12 @@ fn flush_removes(index: &Arc<RwLock<Index>>, pending: &mut Vec<PathBuf>) {
     if let Ok(mut guard) = index.write() {
         for p in pending.drain(..) {
             let s = p.to_string_lossy().into_owned();
-            if !guard.remove(&s) {
+            // A folder delete is reported as `Any` as often as `Folder`. Drop
+            // the row, and when the path was a directory also queue its
+            // children for the prefix scan below (rows that stay behind would
+            // be results pointing at nothing).
+            let was_dir = guard.is_dir_path(&s);
+            if !guard.remove(&s) || was_dir {
                 unknown.push(s);
             }
         }
@@ -915,6 +1173,38 @@ fn flush_removes(index: &Arc<RwLock<Index>>, pending: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_menu_is_walked_when_hidden_dirs_are_pruned() {
+        // Both Start Menus live under hidden trees. Without this the walk
+        // prunes them and installed apps stop being findable by name.
+        let menus = start_menu_roots();
+        if menus.is_empty() {
+            // Non-Windows or a stripped environment: nothing to assert.
+            return;
+        }
+        for m in &menus {
+            assert!(m.ends_with("Start Menu"), "{m}");
+        }
+        let vols = vec![Volume {
+            root: "C:\\".to_string(),
+            label: "C".to_string(),
+            removable: false,
+        }];
+        let mut cfg = Config::default();
+        cfg.scope.include_hidden = false;
+        let roots = roots_for(&ScopeSel::Computer, &cfg, &vols);
+        for m in &menus {
+            assert!(roots.iter().any(|r| r.eq_ignore_ascii_case(m)), "{m}");
+        }
+        // With hidden files included the whole tree is already walked; adding
+        // the menu again would index every shortcut twice.
+        cfg.scope.include_hidden = true;
+        let roots = roots_for(&ScopeSel::Computer, &cfg, &vols);
+        for m in &menus {
+            assert!(!roots.iter().any(|r| r.eq_ignore_ascii_case(m)), "{m}");
+        }
+    }
 
     #[test]
     fn excluded_is_case_insensitive_and_rule_bounded() {
@@ -947,13 +1237,31 @@ mod tests {
     #[test]
     fn directory_rename_moves_children() {
         let mut index = Index::new();
+        index.add_dir(r"D:\work");
         index.add(r"D:\work\a.txt");
         index.add(r"D:\work\sub\b.txt");
-        index.rename_prefix(r"D:\work", r"D:\archive");
-        assert_eq!(index.len(), 2);
+        assert_eq!(index.rename_prefix(r"D:\work", r"D:\archive"), 3);
+        assert_eq!(index.len(), 3);
+        assert!(index.is_dir_path(r"D:\archive"));
         assert!(index.contains(r"D:\archive\a.txt"));
         assert!(index.contains(r"D:\archive\sub\b.txt"));
         assert!(!index.contains(r"D:\work\a.txt"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_names_with_dots_have_no_suffix() {
+        // "v1.2" is a folder name, not a file with a "2" suffix: the type
+        // column and the 其他 chip both depend on `ext == 0` here.
+        let mut index = Index::new();
+        index.add_dir(r"D:\release\v1.2");
+        let i = index
+            .entries
+            .iter()
+            .position(|e| !e.dead)
+            .expect("entry");
+        assert!(index.entries[i].is_dir);
+        assert_eq!(index.entries[i].ext, 0);
     }
 
     #[test]
@@ -963,13 +1271,18 @@ mod tests {
         let path = dir.join("index.bin");
         let mut index = Index::new();
         index.add(r"D:\work\a.txt");
+        index.add_dir(r"D:\work");
         index.add(r"D:\work\sub\b.txt");
         index.add(r"D:\work\a.txt");
         save_snapshot(&index, &path, 42).unwrap();
         let (loaded, saved_at, entries) = load_snapshot(&path, 42).expect("round trip");
-        assert_eq!(entries, 2);
+        assert_eq!(entries, 3);
         assert!(loaded.contains(r"D:\work\a.txt"));
         assert!(loaded.contains(r"D:\work\sub\b.txt"));
+        // The folder flag must survive the snapshot: a cold start that reloads
+        // every folder as a suffix-less file would empty the 目录 chip.
+        assert!(loaded.is_dir_path(r"D:\work"));
+        assert!(!loaded.is_dir_path(r"D:\work\a.txt"));
         assert!(saved_at > 0);
         assert!(load_snapshot(&path, 43).is_none());
 

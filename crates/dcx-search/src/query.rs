@@ -5,7 +5,7 @@
 //! file and the UI drops events carrying a stale `gen`. No thread is killed,
 //! so the `panic = "abort"` release profile stays safe.
 
-use crate::index::{ext_hash, Index};
+use crate::index::{ext_hash, Entry, Index};
 use crate::model::{now_ms, Ev, Hit, HitKind, Mode, Query, Stats, BATCH_MS, BATCH_SIZE};
 use crossbeam_channel::{bounded, Sender};
 use grep_regex::RegexMatcherBuilder;
@@ -63,6 +63,24 @@ fn parse(raw: &str, smart_case: bool) -> Parsed {
 /// Classic `*`/`?` glob over bytes. Two-pointer with a single backtrack point:
 /// the old rolling-row DP allocated two `bool` vectors per candidate name,
 /// which is millions of allocations on a full-disk walk.
+///
+/// `?` must consume one **character**, not one byte: a Chinese name encoded in
+/// UTF-8 is three bytes, so the old byte-wise step made `?计划` fail to match
+/// 「我计划」 and `*计划?` fail to match 「我的计划书」.
+fn utf8_step(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b >> 5 == 0b110 {
+        2
+    } else if b >> 4 == 0b1110 {
+        3
+    } else if b >> 3 == 0b11110 {
+        4
+    } else {
+        1
+    }
+}
+
 fn wildcard(pattern: &str, text: &str) -> bool {
     let p = pattern.as_bytes();
     let s = text.as_bytes();
@@ -70,7 +88,10 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     let mut star: Option<usize> = None;
     let mut mark = 0usize;
     while si < s.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&s[si])) {
+        if pi < p.len() && p[pi] == b'?' {
+            pi += 1;
+            si += utf8_step(s[si]);
+        } else if pi < p.len() && p[pi].eq_ignore_ascii_case(&s[si]) {
             pi += 1;
             si += 1;
         } else if pi < p.len() && p[pi] == b'*' {
@@ -79,7 +100,7 @@ fn wildcard(pattern: &str, text: &str) -> bool {
             mark = si;
         } else if let Some(st) = star {
             pi = st + 1;
-            mark += 1;
+            mark += utf8_step(s[mark]);
             si = mark;
         } else {
             return false;
@@ -151,9 +172,36 @@ fn scope_accepts(path: &str, q: &Query, desk: &str) -> bool {
     }
 }
 
-fn category_hashes(key: &str) -> Option<HashSet<u32>> {
-    if key == "all" || key.is_empty() {
-        return None;
+/// What the active category chip means for one index row.
+///
+/// The chip keys come from `model::categories()`: `all` (文件) is files only,
+/// `folder` (目录) is directories only, every other key is an extension set
+/// that also matches files only. A directory therefore has exactly one chip of
+/// its own and never leaks into 图片/压缩包/…/其他 or the default view.
+enum CatFilter {
+    Files,
+    Dirs,
+    Known(HashSet<u32>),
+    Other(HashSet<u32>),
+}
+
+impl CatFilter {
+    fn accepts(&self, e: &Entry) -> bool {
+        match self {
+            CatFilter::Files => !e.is_dir,
+            CatFilter::Dirs => e.is_dir,
+            CatFilter::Known(set) => !e.is_dir && set.contains(&e.ext),
+            CatFilter::Other(set) => !e.is_dir && other_matches(e.ext, set),
+        }
+    }
+}
+
+fn category_filter(key: &str) -> CatFilter {
+    if key.is_empty() || key == "all" {
+        return CatFilter::Files;
+    }
+    if key == "folder" {
+        return CatFilter::Dirs;
     }
     let cats = crate::model::categories();
     if key == "other" {
@@ -163,11 +211,14 @@ fn category_hashes(key: &str) -> Option<HashSet<u32>> {
             .flat_map(|c| c.exts.iter().map(|e| ext_hash(e)))
             .collect();
         // "Other" is implemented in `run_*` as "not in any known set".
-        return Some(known);
+        return CatFilter::Other(known);
     }
     cats.iter()
         .find(|c| c.key == key)
-        .map(|c| c.exts.iter().map(|e| ext_hash(e)).collect())
+        .map(|c| CatFilter::Known(c.exts.iter().map(|e| ext_hash(e)).collect()))
+        // Unknown key (an old config, a renamed chip): no filter is the safe
+        // answer — never an empty result set.
+        .unwrap_or(CatFilter::Files)
 }
 
 fn other_matches(ext: u32, known: &HashSet<u32>) -> bool {
@@ -225,6 +276,24 @@ fn push_batch(gen: u64, hits: &mut Vec<Hit>, ev_tx: &Sender<Ev>, last: &mut u64)
     }
 }
 
+/// Content scans used to write one trace line per 64 files. A 30k-file query
+/// produced ~470 lines and pushed the 128 KiB log over its limit, wiping the
+/// index/rebuild diagnostics that actually matter. One line per second is
+/// enough to tell a hung scan from a slow one.
+static LAST_SCAN_TRACE: AtomicU64 = AtomicU64::new(0);
+
+fn trace_scan(n: u64) {
+    let now = now_ms();
+    let last = LAST_SCAN_TRACE.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= 1000
+        && LAST_SCAN_TRACE
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        crate::win::trace(&format!("content scanned {n} files"));
+    }
+}
+
 fn run_name(
     q: &Query,
     p: &Parsed,
@@ -234,7 +303,7 @@ fn run_name(
     ev_tx: &Sender<Ev>,
     stats: &mut Stats,
 ) -> Result<bool, ()> {
-    let cat = category_hashes(&q.category);
+    let cat = category_filter(&q.category);
     let desk = desktop_prefix();
     let first_term = p.terms.first().map(|s| s.as_str()).unwrap_or("");
     let started = Instant::now();
@@ -254,15 +323,8 @@ fn run_name(
         if e.dead {
             continue;
         }
-        if let Some(ref set) = cat {
-            let ok = if q.category == "other" {
-                other_matches(e.ext, set)
-            } else {
-                set.contains(&e.ext)
-            };
-            if !ok {
-                continue;
-            }
+        if !cat.accepts(&e) {
+            continue;
         }
         let path = guard.path(i);
         if !scope_accepts(path, q, &desk) {
@@ -271,13 +333,21 @@ fn run_name(
         stats.scanned += 1;
         let name = guard.name(i);
         if let Some(ref want) = p.ext {
+            // A folder has no suffix, not even when its name contains a dot.
+            if e.is_dir {
+                continue;
+            }
             let got = name.rsplit_once('.').map(|(_, x)| x.to_ascii_lowercase());
             if got.as_deref() != Some(want.as_str()) {
                 continue;
             }
         }
         if let Some(ref part) = p.path_part {
-            if !path.to_ascii_lowercase().contains(part) {
+            // `contains_ci` folds ASCII case without allocating a lowercase
+            // copy of the path. The old `path.to_ascii_lowercase().contains`
+            // allocated once per indexed entry — a million strings for a
+            // single `path:` query.
+            if !contains_ci(path, part) {
                 continue;
             }
         }
@@ -294,6 +364,13 @@ fn run_name(
             - (path.matches(['\\', '/']).count() as i32 * 2)
             - (name.len() as i32 / 8);
         let (size, mtime) = file_meta(path);
+        let ext = if e.is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default()
+        };
         hits.push(Hit {
             kind: HitKind::Name,
             path: path.to_string(),
@@ -302,8 +379,12 @@ fn run_name(
             preview: String::new(),
             highlight: None,
             score,
-            size,
+            // A directory's length is a meaningless metadata field, and
+            // Explorer shows a blank size for one; `None` renders as "—".
+            size: if e.is_dir { None } else { size },
             mtime,
+            ext,
+            is_dir: e.is_dir,
             name_lower: name.to_ascii_lowercase(),
             dir_lower: std::path::Path::new(path)
                 .parent()
@@ -336,6 +417,7 @@ const BINARY_EXTS: &[&str] = &[
 struct HitSink {
     out: Arc<Mutex<Vec<Hit>>>,
     path: String,
+    ext: String,
     terms: Vec<String>,
     regexes: Vec<regex::Regex>,
     smart_case: bool,
@@ -427,6 +509,10 @@ impl Sink for HitSink {
             score: 100,
             size: self.size,
             mtime: self.mtime,
+            ext: self.ext.clone(),
+            // Content hits are files by construction: folders never enter the
+            // candidate set.
+            is_dir: false,
             name_lower: file
                 .file_name()
                 .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -492,6 +578,10 @@ fn search_file(
     let sink = HitSink {
         out: out.clone(),
         path: file.to_string(),
+        ext: Path::new(file)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default(),
         terms: terms.to_vec(),
         regexes: regexes.to_vec(),
         smart_case,
@@ -519,15 +609,21 @@ fn run_content(
     if p.terms.is_empty() && p.regexes.is_empty() {
         return Ok(false);
     }
+    let cat = category_filter(&q.category);
+    if matches!(cat, CatFilter::Dirs) {
+        // A folder has no content to scan. The UI switches to name mode when
+        // 目录 is picked; this is the defensive path for a stale query.
+        return Ok(true);
+    }
     let started = Instant::now();
     let desk = desktop_prefix();
     let binary_exts: HashSet<u32> = BINARY_EXTS.iter().map(|e| ext_hash(e)).collect();
-    let cat = category_hashes(&q.category);
 
     // 1) Candidate set from the name index — the whole point of the two-layer
     //    architecture: never line-search the entire disk.
     let mut candidates: Vec<String> = Vec::new();
     let mut collect_partial = false;
+    let mut skipped_binary: u64 = 0;
     {
         let Ok(guard) = index.read() else { return Ok(false) };
         for i in 0..guard.entries.len() {
@@ -539,18 +635,17 @@ fn run_content(
                 break;
             }
             let e = guard.entries[i];
-            if e.dead || (e.ext != 0 && binary_exts.contains(&e.ext)) {
+            if e.dead {
                 continue;
             }
-            if let Some(ref set) = cat {
-                let ok = if q.category == "other" {
-                    other_matches(e.ext, set)
-                } else {
-                    set.contains(&e.ext)
-                };
-                if !ok {
-                    continue;
-                }
+            if !cat.accepts(&e) {
+                continue;
+            }
+            // Belt and braces: 文件 is files-only, so no directory reaches this
+            // point today — but a folder must never become a `search_path`
+            // candidate, it only produces one error per directory.
+            if e.is_dir {
+                continue;
             }
             let path = guard.path(i);
             if !scope_accepts(path, q, &desk) {
@@ -563,9 +658,16 @@ fn run_content(
                 }
             }
             if let Some(ref part) = p.path_part {
-                if !path.to_ascii_lowercase().contains(part) {
+                if !contains_ci(path, part) {
                     continue;
                 }
+            }
+            // Count only files that survived the scope/extension filters:
+            // a skipped-binary tally taken before them would report the whole
+            // disk even when the user searched the desktop.
+            if e.ext != 0 && binary_exts.contains(&e.ext) {
+                skipped_binary += 1;
+                continue;
             }
             // File size is checked per worker, not here: a serial `metadata`
             // pass over a million candidates could eat the whole time budget
@@ -602,7 +704,15 @@ fn run_content(
     let stop = Arc::new(AtomicBool::new(false));
     let emitted = Arc::new(AtomicU64::new(0));
     let truncated = Arc::new(AtomicBool::new(false));
+    let skipped_size = Arc::new(AtomicU64::new(0));
+    let last_progress = Arc::new(AtomicU64::new(0));
     let max_results = q.max_results.max(1) as u64;
+    let total_candidates = candidates.len() as u64;
+    let _ = ev_tx.send(Ev::QueryProgress {
+        gen: q.gen,
+        scanned: 0,
+        total: total_candidates,
+    });
 
     // 2) Batcher: 256 hits / 32 ms, mirroring fd's BatchSender.
     let batcher_tx = ev_tx.clone();
@@ -641,6 +751,9 @@ fn run_content(
         let stop = stop.clone();
         let emitted = emitted.clone();
         let truncated = truncated.clone();
+        let skipped_size = skipped_size.clone();
+        let last_progress = last_progress.clone();
+        let ev_progress = ev_tx.clone();
         let pattern = pattern.clone();
         let terms = p.terms.clone();
         let regexes = p.regexes.clone();
@@ -650,6 +763,7 @@ fn run_content(
         let start = started;
         let auto = encoding == "auto";
         let max_size = q.max_file_size;
+        let total = total_candidates;
         handles.push(std::thread::spawn(move || {
             let Some(mut primary) = prepare(&pattern, smart_case, primary_encoding) else {
                 return;
@@ -667,6 +781,22 @@ fn run_content(
                     stop.store(true, Ordering::SeqCst);
                     break;
                 }
+                // Count dequeued, not just searched: the status bar shows
+                // "已扫描 x/y", and a skipped file is still examined.
+                let n = scanned.fetch_add(1, Ordering::Relaxed) + 1;
+                let now = now_ms();
+                let last = last_progress.load(Ordering::Relaxed);
+                if now.saturating_sub(last) >= 150
+                    && last_progress
+                        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    let _ = ev_progress.send(Ev::QueryProgress {
+                        gen,
+                        scanned: n,
+                        total,
+                    });
+                }
                 let meta = std::fs::metadata(&file).ok();
                 let too_big = meta
                     .as_ref()
@@ -679,18 +809,18 @@ fn run_content(
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs());
                 let out = Arc::new(Mutex::new(Vec::new()));
-                if !too_big
-                    && !search_file(
-                        &mut primary,
-                        &file,
-                        &out,
-                        &terms,
-                        &regexes,
-                        smart_case,
-                        size,
-                        mtime,
-                    )
-                {
+                if too_big {
+                    skipped_size.fetch_add(1, Ordering::Relaxed);
+                } else if !search_file(
+                    &mut primary,
+                    &file,
+                    &out,
+                    &terms,
+                    &regexes,
+                    smart_case,
+                    size,
+                    mtime,
+                ) {
                     errors.fetch_add(1, Ordering::Relaxed);
                 }
                 if !too_big && auto {
@@ -718,9 +848,8 @@ fn run_content(
                         }
                     }
                 }
-                let n = scanned.fetch_add(1, Ordering::Relaxed) + 1;
                 if n % 64 == 0 {
-                    crate::win::trace(&format!("content scanned {n} files"));
+                    trace_scan(n);
                 }
             }
         }));
@@ -750,6 +879,13 @@ fn run_content(
     stats.scanned = scanned.load(Ordering::Relaxed);
     stats.errors = errors.load(Ordering::Relaxed);
     stats.matched = emitted.load(Ordering::Relaxed);
+    stats.skipped_size = skipped_size.load(Ordering::Relaxed);
+    stats.skipped_binary = skipped_binary;
+    let _ = ev_tx.send(Ev::QueryProgress {
+        gen: q.gen,
+        scanned: stats.scanned,
+        total: total_candidates,
+    });
     Ok(!partial && !truncated.load(Ordering::SeqCst))
 }
 
@@ -763,6 +899,17 @@ mod tests {
         assert!(wildcard("read?e.txt", "readme.txt"));
         assert!(!wildcard("*.exe", "setup.txt"));
         assert!(wildcard("*计划*", "我的工作计划.docx"));
+    }
+
+    #[test]
+    fn wildcard_question_mark_consumes_one_chinese_char() {
+        // UTF-8 makes 我/计/划 three bytes each; `?` must step a scalar, not a
+        // byte. Old byte-wise code failed all of the positives below.
+        assert!(wildcard("?计划", "我计划"));
+        assert!(!wildcard("?计划", "我的计划"));
+        assert!(wildcard("*计划?", "我的计划书"));
+        assert!(!wildcard("*计划?", "我的计划"));
+        assert!(wildcard("我?计划", "我的计划"));
     }
 
     #[test]
@@ -796,5 +943,137 @@ mod tests {
         assert!(p.regexes.is_empty());
         assert_eq!(p.terms, vec!["["]);
         assert!(!name_matches(&p, "anything", false));
+    }
+
+    fn entry(is_dir: bool, ext: u32) -> Entry {
+        Entry {
+            off: 0,
+            len: 0,
+            name_off: 0,
+            name_len: 0,
+            ext,
+            dead: false,
+            is_dir,
+        }
+    }
+
+    #[test]
+    fn folder_chip_matches_directories_only() {
+        let folder = category_filter("folder");
+        assert!(folder.accepts(&entry(true, 0)));
+        assert!(!folder.accepts(&entry(false, 0)));
+
+        // A folder must never leak into an extension chip, even when its name
+        // contains a dot ("v1.2") — the index stores ext == 0 for folders.
+        let image = category_filter("image");
+        assert!(image.accepts(&entry(false, ext_hash("png"))));
+        assert!(!image.accepts(&entry(true, 0)));
+
+        // 其他 means "no known suffix" for files; it is not a folder bucket.
+        let other = category_filter("other");
+        assert!(other.accepts(&entry(false, ext_hash("xyz"))));
+        assert!(!other.accepts(&entry(true, 0)));
+
+        // 文件 is files only: the two chips must be a partition, not a subset.
+        let files = category_filter("all");
+        assert!(files.accepts(&entry(false, ext_hash("png"))));
+        assert!(!files.accepts(&entry(true, 0)));
+
+        // Unknown key (an old config) must not filter everything out.
+        assert!(category_filter("no-such-chip").accepts(&entry(false, ext_hash("png"))));
+    }
+
+    /// End-to-end over a real directory walk: the walk must put directories in
+    /// the index, 目录 must return only them, and 文件 must return only files
+    /// (the two chips are a partition of the index).
+    #[test]
+    fn folder_query_finds_a_directory_from_a_real_walk() {
+        use crate::index::spawn_build;
+        use crate::model::ScopeSel;
+        use crossbeam_channel::unbounded;
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!("dcx-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        // A file whose name also contains "alpha", so both chips have exactly
+        // one candidate and either filter would visibly over-return.
+        std::fs::write(root.join("alpha").join("alpha.txt"), b"x").unwrap();
+        std::fs::write(root.join("beta.txt"), b"x").unwrap();
+
+        let root_text = root.to_string_lossy().into_owned();
+        let index = Arc::new(RwLock::new(Index::new()));
+        let (build_tx, build_rx) = unbounded::<Ev>();
+        // The default rule list excludes %LOCALAPPDATA%\Temp, which is exactly
+        // where a test directory lands: without this the walk indexes nothing.
+        let mut cfg = crate::config::Config::default();
+        cfg.scope.exclude.clear();
+        spawn_build(
+            index.clone(),
+            cfg,
+            ScopeSel::Path(root_text.clone()),
+            Vec::new(),
+            build_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+            1,
+        );
+        let mut ready = false;
+        for _ in 0..100 {
+            match build_rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Ev::IndexReady { .. }) => {
+                    ready = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(ready, "walk did not report IndexReady");
+
+        let query = |category: &str| Query {
+            gen: 1,
+            mode: Mode::Name,
+            raw: "alpha".to_string(),
+            scope: ScopeSel::Path(root_text.clone()),
+            category: category.to_string(),
+            case_sensitive: false,
+            max_results: 50,
+            max_file_size: 1 << 20,
+            encoding: "auto".to_string(),
+            time_budget_ms: 5_000,
+        };
+        let collect = |q: Query| -> Vec<Hit> {
+            let (tx, rx) = unbounded();
+            run(q, index.clone(), Arc::new(AtomicU64::new(1)), tx);
+            let mut out = Vec::new();
+            for ev in rx {
+                match ev {
+                    Ev::Batch { hits, .. } => out.extend(hits),
+                    Ev::Done { .. } => break,
+                    _ => {}
+                }
+            }
+            out
+        };
+
+        let dirs = collect(query("folder"));
+        assert_eq!(dirs.len(), 1, "目录 should hold just the directory: {dirs:?}");
+        assert!(dirs[0].is_dir);
+        assert!(dirs[0].ext.is_empty());
+        assert!(dirs[0].path.ends_with("alpha"));
+
+        // An extension chip is files-only; the directory must not leak into it.
+        assert!(collect(query("image")).is_empty());
+
+        // 文件 is files-only too: the directory must not appear there, and the
+        // file inside it must (this is the regression this test guards).
+        let files = collect(query("all"));
+        assert_eq!(files.len(), 1, "文件 should hold just the file: {files:?}");
+        assert!(!files[0].is_dir);
+        assert!(files[0].path.ends_with("alpha.txt"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
