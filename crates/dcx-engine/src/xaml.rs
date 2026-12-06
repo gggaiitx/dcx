@@ -116,6 +116,23 @@ impl ComPtr {
         }
     }
 
+    /// `IXamlDiagnostics::GetHandleFromIInspectable` (slot 7).
+    pub unsafe fn get_handle_from_inspectable(
+        &self,
+        inspectable: *mut c_void,
+    ) -> Option<InstanceHandle> {
+        type Fn =
+            unsafe extern "system" fn(*mut c_void, *mut c_void, *mut InstanceHandle) -> HRESULT;
+        let f: Fn = core::mem::transmute(self.slot(7));
+        let mut out: InstanceHandle = 0;
+        let hr = f(self.0, inspectable, &mut out);
+        if hr == S_OK && out != 0 {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
     /// `IVisualTreeService::AdviseVisualTreeChange` (slot 3).
     pub unsafe fn advise_visual_tree_change(&self, callback: *mut c_void) -> HRESULT {
         type Fn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT;

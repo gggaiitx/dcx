@@ -131,6 +131,20 @@ static BOX_ENABLED: Mutex<Option<(bool, u128)>> = Mutex::new(None);
 /// `ActualOffset` either — the signature is stable while the dock is animating.
 static LAST_SIG: Mutex<Option<Vec<(u64, i64)>>> = Mutex::new(None);
 
+/// State of the live child scan of `TaskbarFrameRepeater` (see [`reconcile`]).
+static RECON: Mutex<Option<ReconMemo>> = Mutex::new(None);
+
+struct ReconMemo {
+    repeater: u64,
+    children: u32,
+    full_at_seq: u32,
+}
+
+/// Re-inspect the repeater's child list at least this often (ticks of 250 ms),
+/// even when its size did not change: a recycled element keeps the count but
+/// can carry a stale parent link.
+const RECON_FULL_TICKS: u32 = 8;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Published {
     /// Right edge of the last app button, physical px from the screen's left edge.
@@ -246,9 +260,95 @@ unsafe extern "system" fn timer_proc(_hwnd: isize, _msg: u32, _id: usize, _time:
     tick();
 }
 
+/// Reconcile the recorded element list with the live repeater children.
+///
+/// [`crate::ELEMENTS`] is filled only by the TAP `Add` callback. On this build
+/// that event can be missed for a freshly opened app (measured: a running
+/// window whose pinned sibling sat right before it — the newest button never
+/// entered the store, so `n` stayed one short and the tile, anchored on the row
+/// end, sat on top of that icon until an unrelated relayout re-reported the
+/// element). The repeater's children are exactly the row items, so read them
+/// from the live tree with `VisualTreeHelper` instead of trusting the event.
+///
+/// Runs on the taskbar UI thread (slot timer). The child count is checked every
+/// tick so an addition is noticed within 250 ms; the full list is re-inspected
+/// every [`RECON_FULL_TICKS`] because recycling does not change the count.
+fn reconcile(seq: u32) {
+    let site = crate::tap::SITE.load(Ordering::SeqCst);
+    if site.is_null() {
+        return;
+    }
+    let snapshot = crate::elements_snapshot();
+    let Some(repeater) = snapshot
+        .iter()
+        .find(|r| r.name == "TaskbarFrameRepeater" && r.ty.contains("ItemsRepeater"))
+    else {
+        return;
+    };
+    let Some(element) = (unsafe { ComPtr(site).get_inspectable(repeater.handle) }) else {
+        return;
+    };
+    let children = unsafe { xaml::visual_children_count(XamlPtr(element.0)) };
+    let full = match RECON.lock() {
+        Ok(g) => match &*g {
+            Some(m) if m.repeater == repeater.handle => {
+                m.children != children || seq.wrapping_sub(m.full_at_seq) >= RECON_FULL_TICKS
+            }
+            _ => true,
+        },
+        Err(_) => true,
+    };
+    if full {
+        let known: std::collections::HashSet<u64> = snapshot.iter().map(|r| r.handle).collect();
+        let mut added = 0usize;
+        let mut reparented = 0usize;
+        for index in 0..children as i32 {
+            let Some(child) = (unsafe { xaml::visual_child(XamlPtr(element.0), index) }) else {
+                continue;
+            };
+            let class = unsafe { xaml::class_name(XamlPtr(child.0)) };
+            if class == "Taskbar.TaskListButton" {
+                let handle = unsafe { ComPtr(site).get_handle_from_inspectable(child.0) };
+                if let Some(handle) = handle {
+                    if known.contains(&handle) {
+                        if crate::refresh_element_parent(handle, repeater.handle) {
+                            reparented += 1;
+                        }
+                    } else {
+                        crate::record_element(repeater.handle, handle, &class, "TaskListButton");
+                        added += 1;
+                    }
+                }
+            }
+            unsafe { child.release() };
+        }
+        if added > 0 || reparented > 0 {
+            crate::log(&format!(
+                "slot: reconcile children={children} added={added} reparented={reparented}"
+            ));
+            if reparented > 0 {
+                crate::hover::mark_dirty();
+            }
+        }
+        if let Ok(mut g) = RECON.lock() {
+            *g = Some(ReconMemo {
+                repeater: repeater.handle,
+                children,
+                full_at_seq: seq,
+            });
+        }
+    }
+    unsafe { element.release() };
+}
+
 fn tick() {
     LAST_TICK.store(now_ms() as u64, Ordering::SeqCst);
     let seq = TICKS.fetch_add(1, Ordering::SeqCst) + 1;
+    // After the first passes have settled: read-only unless a button is
+    // genuinely missing (then `record_element` runs its normal style pass).
+    if seq >= 4 {
+        reconcile(seq);
+    }
     let Some(m) = measure() else {
         return;
     };
@@ -466,6 +566,27 @@ fn measure() -> Option<Published> {
         last_right = last_right.max(x + w);
         sig.push((record.handle, x.round() as i64));
     }
+    // Exact row end from the repeater's own laid-out width: it covers every
+    // realised child — including one that never produced an `Add` callback —
+    // while the per-button maximum above can only see recorded handles.
+    // `ActualWidth` excludes the reserved right margin, so this is the real
+    // right edge of the last app button.
+    if let Some(record) = snapshot
+        .iter()
+        .find(|r| r.name == "TaskbarFrameRepeater" && r.ty.contains("ItemsRepeater"))
+    {
+        if let Some((x, _)) =
+            unsafe { crate::hover::absolute_offset(&snapshot, site, record.handle) }
+        {
+            if let Some(element) = unsafe { ComPtr(site).get_inspectable(record.handle) } {
+                let w = unsafe { xaml::framework_element_actual_width(XamlPtr(element.0)) };
+                unsafe { element.release() };
+                if w > 1.0 && x > -1.0 && x + w <= bar_w_dip + 1.0 {
+                    last_right = last_right.max(x + w);
+                }
+            }
+        }
+    }
     // Detect a layout change the TAP callback would have missed (pure reorder
     // without recycle) and invalidate hover's cached geometry table. `mark_dirty`
     // is idempotent; hover rebuilds on its next idle frame (`amp < 0.01`), so a
@@ -488,7 +609,7 @@ fn measure() -> Option<Published> {
             *g = Some(sig);
         }
     }
-    if n == 0 {
+    if n == 0 && last_right == f64::MIN {
         return None;
     }
 
@@ -500,8 +621,13 @@ fn measure() -> Option<Published> {
     // the tray can be under 4 DIP, so 6 made `limit < left` and the box threw
     // the measurement away.
     let mut limit_dip = bar_w_dip;
-    for record in snapshot.iter().filter(|r| r.ty.ends_with("SystemTrayFrame")) {
-        if let Some((x, _)) = unsafe { crate::hover::absolute_offset(&snapshot, site, record.handle) } {
+    for record in snapshot
+        .iter()
+        .filter(|r| r.ty.ends_with("SystemTrayFrame"))
+    {
+        if let Some((x, _)) =
+            unsafe { crate::hover::absolute_offset(&snapshot, site, record.handle) }
+        {
             limit_dip = x - 2.0;
             break;
         }
@@ -570,7 +696,10 @@ fn dump_tree() {
         if !interesting {
             continue;
         }
-        crate::log(&format!("TREE h={} p={} {}#{}", r.handle, r.parent, r.ty, r.name));
+        crate::log(&format!(
+            "TREE h={} p={} {}#{}",
+            r.handle, r.parent, r.ty, r.name
+        ));
     }
 
     // Where does a button sit, and what can be stretched around it?
@@ -627,10 +756,7 @@ fn dump_tree() {
             .filter(|r| r.parent == parent)
             .map(|r| format!("{}#{}", r.ty.rsplit('.').next().unwrap_or(&r.ty), r.name))
             .collect();
-        crate::log(&format!(
-            "SLOT-KIDS h={parent}: {}",
-            kids.join(" | ")
-        ));
+        crate::log(&format!("SLOT-KIDS h={parent}: {}", kids.join(" | ")));
     }
 }
 

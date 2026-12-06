@@ -660,6 +660,27 @@ pub(crate) fn elements_snapshot() -> Vec<ElementRecord> {
     ELEMENTS.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// Point an existing record at `parent` without re-running the style rules.
+///
+/// The TAP only re-reports an element on create/recycle; a moved-but-not-
+/// recycled element keeps its old parent link, and the ancestor walk in
+/// [`hover::absolute_offset`] then sums a chain that no longer exists. The slot
+/// sampler refreshes the link from the live visual tree. Returns true when the
+/// link actually changed.
+pub(crate) fn refresh_element_parent(handle: u64, parent: u64) -> bool {
+    let Ok(mut g) = ELEMENTS.lock() else {
+        return false;
+    };
+    let Some(record) = g.iter_mut().find(|r| r.handle == handle) else {
+        return false;
+    };
+    if record.parent == parent {
+        return false;
+    }
+    record.parent = parent;
+    true
+}
+
 /// Entry point for the injector.
 ///
 /// # Safety
