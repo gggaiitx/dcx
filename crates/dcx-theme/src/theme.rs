@@ -510,6 +510,10 @@ pub fn build_start_menu_theme() -> RuntimeTheme {
             "GridView#AllAppsGrid > * > GridViewItem > * > ContentPresenter > Grid",
             &["Width=80", "Height=80"],
         ),
+        rule(
+            "GridView#AllAppsGrid > * > GridViewItem",
+            &["Width=80", "Height=80", "MinWidth=80", "MinHeight=80"],
+        ),
         // The page is sized to fit every tile; disable the empty scroll rail.
         rule(
             "GridView#AllAppsGrid > * > ScrollViewer",
