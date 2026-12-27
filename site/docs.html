@@ -37,7 +37,7 @@
     <a class="brand" href="index.html" aria-label="DCX 首页">
       <img src="assets/img/mark.svg" alt="" width="28" height="28">
       <span class="brand-name">DCX</span>
-      <span class="brand-ver">v0.1.5</span>
+      <span class="brand-ver">v0.1.6</span>
     </a>
     <nav class="site-nav" aria-label="主导航">
       <a href="index.html#features">功能</a>
@@ -77,9 +77,9 @@
         <span>操作文档</span>
       </nav>
       <h1>操作文档</h1>
-      <p class="lede">从解压到恢复任务栏：安装与启动、五个模块的日常操作、配置文件与故障排查。对应 DCX v0.1.5，Windows 11 x64。</p>
+      <p class="lede">从解压到恢复任务栏：安装与启动、五个模块的日常操作、配置文件与故障排查。对应 DCX v0.1.6，Windows 11 x64。</p>
       <div class="doc-meta">
-        <span class="pill pill-accent">v0.1.5</span>
+        <span class="pill pill-accent">v0.1.6</span>
         <span class="pill">Windows 11 x64</span>
         <span class="pill">无需安装</span>
         <span class="pill">约 15 分钟</span>
@@ -121,7 +121,7 @@
         </nav>
       </div>
       </div>
-      <p class="side-foot">最后更新 2026-12-06<br>对应 DCX v0.1.5</p>
+      <p class="side-foot">最后更新 2026-12-27<br>对应 DCX v0.1.6</p>
     </aside>
 
     <div class="doc-main">
@@ -168,7 +168,7 @@
         <h3>首次运行</h3>
         <p>首次运行可能被 SmartScreen 提示，因为构建与发布包都没有签名。选择「更多信息 → 仍要运行」即可。请只从官网下载页或本仓库的 Releases 下载，并用 <code class="code-inline">SHA256SUMS.txt</code> 校验：</p>
         <div class="code" data-lang="PowerShell">
-<pre>Get-FileHash .\DCX-v0.1.5-win64.zip -Algorithm SHA256</pre>
+<pre>Get-FileHash .\DCX-v0.1.6-win64.zip -Algorithm SHA256</pre>
         </div>
         <p>系统要求是 <strong>Windows 11 x64</strong>（任务栏样式）。其它独立功能在 Windows 10 及更早版本同样可用：平台启动时识别版本，非 Win11 会停用整个任务栏样式页、跳过引擎注入与轮询。32 位进程不会加载 64 位引擎，但任务栏本身是 64 位 Explorer，不受影响。</p>
       </section>
@@ -184,7 +184,7 @@
           <table class="tbl">
             <thead><tr><th>页面</th><th>内容</th></tr></thead>
             <tbody>
-              <tr><td>任务栏样式</td><td>外观（形状、缩放、间距、悬停）、尺寸、行为（自动隐藏、开机自启）</td></tr>
+              <tr><td>任务栏样式</td><td>Dock 总开关（停用后任务栏恢复系统默认，独立应用照常可用）、外观（形状、缩放、间距、悬停）、尺寸、行为（自动隐藏、开机自启）</td></tr>
               <tr><td>桌面整理</td><td>收纳盒启停与热键、收纳库目录、分类规则；顶部是「独立应用」状态清单</td></tr>
               <tr><td>文件检索</td><td>常驻开关、热键、检索范围、内容检索策略</td></tr>
               <tr><td>桌面信息岛</td><td>唯一启停开关、时钟与性能、任务与剪贴板、通知渠道、出站凭据、能力边界</td></tr>
@@ -213,7 +213,7 @@
       <!-- 03 任务栏 -->
       <section class="doc-section" id="taskbar">
         <h2><span class="num">03</span>任务栏主题<a class="anchor" href="#taskbar" aria-label="链接到本节">#</a></h2>
-        <p><code class="code-inline">dcx_engine.dll</code> 注入 <code class="code-inline">explorer.exe</code>，把主题规则写进任务栏 XAML。设置中心写 <code class="code-inline">settings.toml</code>，引擎每秒轮询修改时间并重建规则——不需要重启 Explorer。</p>
+        <p><code class="code-inline">dcx_engine.dll</code> 注入 <code class="code-inline">explorer.exe</code>，把主题规则写进任务栏 XAML。设置中心写 <code class="code-inline">settings.toml</code>，引擎每秒轮询修改时间并重建规则——不需要重启 Explorer。「设置 → 任务栏样式」顶部有 Dock 总开关：关闭时重启一次资源管理器卸载引擎，任务栏恢复系统默认；桌面收纳盒、文件检索、桌面信息岛、桌面快照仍可启用并由全局快捷键拉起。</p>
 
         <h3>可调项</h3>
         <div class="table-wrap">
@@ -232,7 +232,7 @@
 
         <h3>为什么改了没反应</h3>
         <ol>
-          <li>看设置窗口底部状态行：如果是「引擎未注入」，点「重新应用」。它会先重写 <code class="code-inline">settings.toml</code>（内容没变也会刷新修改时间），再跑一次注入扫描。</li>
+          <li>确认「任务栏样式」页的 Dock 总开关处于开启状态；如果是「引擎未注入」，点「重新应用」。它会先重写 <code class="code-inline">settings.toml</code>（内容没变也会刷新修改时间），再跑一次注入扫描。</li>
           <li>确认 <code class="code-inline">wh_injector.exe</code> 与 <code class="code-inline">dcx_engine.dll</code> 都在 <code class="code-inline">dcx-host.exe</code> 同目录；开发环境可用 <code class="code-inline">DCX_INJECTOR</code> / <code class="code-inline">DCX_ENGINE_DLL</code> 指到别处。</li>
           <li>Explorer 重启后主题会丢，这是正常的——宿主看门狗会在约 5 秒内重新注入。</li>
         </ol>
@@ -253,7 +253,7 @@
         <h3>打开与收起</h3>
         <ul>
           <li>全局热键 <kbd>Alt</kbd> + <kbd>D</kbd> 唤出 / 收起。热键可在「设置 → 桌面整理」修改或关闭。</li>
-          <li>任务栏上的收纳盒按钮是独立窗口，点一下打开弹层。</li>
+          <li>启用后收纳盒以普通应用图标出现在任务栏，点图标展开面板，再点一次（或最小化）收起；不占固定槽位，也不依赖 Dock 是否启用。</li>
           <li>底部的「收纳」按钮：<strong>单击</strong>复制收纳库路径，<strong>双击</strong>打开收纳库文件夹。</li>
         </ul>
 
@@ -567,7 +567,7 @@ ui_theme = <span class="s">"Light"</span>          <span class="c"># 只影响�
           <span class="brand-name">DCX</span>
         </a>
         <p>Windows 11 桌面增强平台。任务栏主题、桌面收纳盒、文件检索、桌面信息岛、桌面快照，五个进程，一个托盘。</p>
-        <span class="pill">v0.1.5 · Windows 11 x64</span>
+        <span class="pill">v0.1.6 · Windows 11 x64</span>
       </div>
       <div class="footer-col">
         <h3>产品</h3>
