@@ -604,7 +604,6 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
         "SystemTray.Stack#MainStack > * > SystemTray.IconView#SystemTrayIcon",
         "SystemTray.Stack#NotifyIconStack > * > SystemTray.IconView#SystemTrayIcon",
         "SystemTray.Stack#NonActivatableStack > * > SystemTray.IconView#SystemTrayIcon",
-        "SystemTray.Stack#SecondaryClockStack > * > SystemTray.IconView#SystemTrayIcon",
         "SystemTray.ChevronIconView",
     ] {
         theme.target_styles.push(OwnedTargetStyles {
@@ -617,6 +616,17 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
             ],
         });
     }
+    // The secondary-clock stack can hold a wide clock label, so it gets the
+    // tile inset and radius without the 32 DIP single-icon width.
+    theme.target_styles.push(OwnedTargetStyles {
+        target: "SystemTray.Stack#SecondaryClockStack > * > SystemTray.IconView#SystemTrayIcon"
+            .into(),
+        styles: vec![
+            "Margin=0".into(),
+            "Padding=1,4,1,4".into(),
+            "CornerRadius=10".into(),
+        ],
+    });
     theme.target_styles.push(OwnedTargetStyles {
         target: "SystemTray.OmniButton".into(),
         styles: vec!["Padding=1,4,1,4".into(), "CornerRadius=10".into()],
@@ -625,7 +635,8 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
     // 16 DIP glyph 4 DIP right of centre once the slot is narrowed. Pin the
     // content box to the slot width so every icon is centred in its tile.
     theme.target_styles.push(OwnedTargetStyles {
-        target: "SystemTray.LanguageImageIconContent".into(),
+        target: "SystemTray.IconView#SystemTrayIcon > * > SystemTray.LanguageImageIconContent"
+            .into(),
         styles: vec!["Width=32".into()],
     });
     // The clock pill carries a 4 DIP notification-badge slot after the clock;
