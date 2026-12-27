@@ -235,6 +235,9 @@ unsafe extern "system" fn cbt_proc(code: i32, wp: usize, lp: isize) -> isize {
                 // Posted from `schedule_apply`: enumeration has settled by now.
                 crate::log("cbt_proc: apply on taskbar UI thread");
                 crate::apply_all();
+            } else if cwp.w_param == 3 {
+                // Posted from the Start wheel hook: only re-place the tiles.
+                crate::start_menu::refresh();
             } else if cwp.w_param == 2 {
                 // Posted from the settings watch: rebuild + re-apply.
                 crate::log("cbt_proc: reload settings on taskbar UI thread");
@@ -463,12 +466,18 @@ fn schedule_apply(tray: isize, msg: u32) {
     });
 }
 
-/// Ask the attached XAML thread to run an apply (and Start layout) pass soon.
-pub(crate) fn request_apply() {
+/// Window handle of the attached XAML host (taskbar bridge or Start CoreWindow).
+pub(crate) fn target_hwnd() -> isize {
+    TRAY_HWND.load(Ordering::SeqCst)
+}
+
+/// Ask the attached Start thread to re-run only the tile layout (used while
+/// scrolling, where a full style re-apply would be wasted work).
+pub(crate) fn request_refresh() {
     let target = TRAY_HWND.load(Ordering::SeqCst);
     let msg = RUN_MSG.load(Ordering::SeqCst);
     if target != 0 && msg != 0 {
-        post_to_taskbar(target, msg, 1);
+        post_to_taskbar(target, msg, 3);
     }
 }
 

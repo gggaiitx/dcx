@@ -87,13 +87,21 @@ fn restore() -> Result<(), String> {
         return Ok(());
     }
     let result = restart_shell();
-    // Drop the injected Start-menu host as well so the Start redesign does not
-    // outlive a "restore taskbar" quit. Explorer relaunches it on demand.
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    // Stop the injected Start-menu host first (so its engine cannot write a new
+    // folder report), remove the flattened shortcut copies, then kill any Start
+    // host Explorer relaunched so its cached app list cannot keep ghost tiles.
+    let kill_start = || {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    };
+    kill_start();
+    if result.is_ok() {
+        crate::start_flat::cleanup();
+    }
+    kill_start();
     result
 }
 

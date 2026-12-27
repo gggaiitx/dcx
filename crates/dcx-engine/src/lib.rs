@@ -533,7 +533,14 @@ pub fn record_element(parent: u64, handle: u64, ty: &str, name: &str) {
         ));
     }
     if is_start_menu() {
-        start_menu::note_change();
+        let short_ty = ty.rsplit('.').next().unwrap_or(ty);
+        if matches!(
+            short_ty,
+            "GridViewItem" | "GridViewHeaderItem" | "GridView" | "FolderModal"
+        ) || matches!(name, "AllAppsSuiteLogo" | "AllAppsGrid")
+        {
+            start_menu::note_change();
+        }
     }
     // A new (or recycled) task button invalidates the hover geometry table.
     if name == "TaskListButton" && !is_start_menu() {

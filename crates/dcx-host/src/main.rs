@@ -37,6 +37,7 @@ mod hotkey;
 mod injector;
 mod settings_app;
 mod shutdown;
+mod start_flat;
 mod tray;
 
 extern "system" {
@@ -176,6 +177,8 @@ fn main() {
             ));
             // Start menu opens tiled as a grid by default.
             injector::ensure_start_menu_defaults();
+            // Pull Start-menu folder tiles out into flat app tiles.
+            start_flat::spawn();
             // Keep Explorer and StartMenuExperienceHost styled even across restarts.
             injector::spawn_watchdog();
             // Sample whether Explorer actually hosts the engine, for the

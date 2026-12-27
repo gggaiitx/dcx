@@ -112,7 +112,7 @@ fn explorer_pids() -> Vec<u32> {
 }
 
 /// The Start menu host process (Win11 XAML Start menu).
-fn start_menu_pids() -> Vec<u32> {
+pub(crate) fn start_menu_pids() -> Vec<u32> {
     process_pids("StartMenuExperienceHost.exe")
 }
 
@@ -320,7 +320,10 @@ pub fn spawn_watchdog() {
                     retry.remove(&pid);
                 }
             }
-            thread::sleep(Duration::from_secs(5));
+            // Poll quickly so a freshly started StartMenuExperienceHost gets
+            // the engine right away instead of showing the stock grid for
+            // several seconds after a shortcut re-index.
+            thread::sleep(Duration::from_millis(500));
         }
     });
 }
