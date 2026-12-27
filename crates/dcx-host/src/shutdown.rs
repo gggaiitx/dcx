@@ -86,7 +86,15 @@ fn restore() -> Result<(), String> {
     if !dcx_win32::platform::taskbar_style_supported() {
         return Ok(());
     }
-    restart_shell()
+    let result = restart_shell();
+    // Drop the injected Start-menu host as well so the Start redesign does not
+    // outlive a "restore taskbar" quit. Explorer relaunches it on demand.
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    result
 }
 
 /// Restart Explorer without exiting the process that owns the settings window.

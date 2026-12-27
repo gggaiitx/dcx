@@ -25,6 +25,7 @@ pub mod diag;
 pub mod hover;
 pub mod reapply;
 pub mod slot;
+pub mod start_menu;
 pub mod tap;
 pub mod xaml;
 
@@ -88,6 +89,27 @@ pub fn log(msg: &str) {
         let _ = writeln!(f, "[{pid}] {msg}");
     }
 }
+
+/// True when this image was injected into StartMenuExperienceHost.exe rather
+/// than explorer.exe. Cached: the executable never changes during the process.
+pub(crate) fn is_start_menu() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleFileNameW(module: isize, buf: *mut u16, size: u32) -> u32;
+        }
+        let mut buf = [0u16; 1024];
+        let n = unsafe { GetModuleFileNameW(0, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let path = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        path.rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("StartMenuExperienceHost.exe"))
+    })
+}
+
+/// Temporary diagnostic: dump every recorded Start-menu element with geometry
+/// and selected local properties.
 
 fn var_get(name: &str) -> Option<String> {
     VARS.lock()
@@ -510,8 +532,11 @@ pub fn record_element(parent: u64, handle: u64, ty: &str, name: &str) {
             "RECORD {ty}#{name} handle={handle} parent={parent}"
         ));
     }
+    if is_start_menu() {
+        start_menu::note_change();
+    }
     // A new (or recycled) task button invalidates the hover geometry table.
-    if name == "TaskListButton" {
+    if name == "TaskListButton" && !is_start_menu() {
         hover::mark_dirty();
         // A new button also re-checks the repeater layout for the hover
         // geometry table (see `slot`).
@@ -540,11 +565,15 @@ pub fn apply_all() {
     for record in &snapshot {
         apply_element(record, force);
     }
-    // An engine that attaches to a shell which is *already* running may never see
-    // a new `TaskListButton`, and the button watcher is started from exactly
-    // that event. `apply_all` runs on the taskbar UI thread right after attach,
-    // so it is the one place guaranteed to run in that case.
-    slot::ensure_started();
+    if is_start_menu() {
+        start_menu::refresh();
+    } else {
+        // An engine that attaches to a shell which is *already* running may never see
+        // a new `TaskListButton`, and the button watcher is started from exactly
+        // that event. `apply_all` runs on the taskbar UI thread right after attach,
+        // so it is the one place guaranteed to run in that case.
+        slot::ensure_started();
+    }
     log("apply_all: done");
 }
 
@@ -592,6 +621,9 @@ fn reload_once() {
     for record in &snapshot {
         apply_element(record, true);
     }
+    if is_start_menu() {
+        start_menu::refresh();
+    }
     log("reload_and_apply: done");
 }
 
@@ -619,6 +651,15 @@ pub(crate) fn build_engine_from_settings() {
     let settings = dcx_settings::Settings::load();
     if settings_corrupt() {
         log("engine rebuild skipped: settings.toml did not parse");
+        return;
+    }
+    if is_start_menu() {
+        let theme = dcx_theme::build_start_menu_theme();
+        let engine = dcx_theme::RuleEngine::from_runtime(&theme);
+        if let Ok(mut g) = ENGINE.lock() {
+            *g = Some(engine);
+        }
+        log("engine built: role=start-menu");
         return;
     }
     let params = theme_params_from_settings(&settings);

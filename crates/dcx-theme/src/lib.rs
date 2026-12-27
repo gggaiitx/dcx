@@ -22,6 +22,6 @@ pub mod theme;
 pub use expr::VarLookup;
 pub use rules::{Capture, ElementLookup, MatchedRules, Override, PropValue, RuleEngine, ValueSpec};
 pub use theme::{
-    build_runtime_theme, OwnedTargetStyles, RuntimeTheme, TargetStyles, Theme, ThemeParams,
-    WINDOW_GLASS_SPLIT,
+    build_runtime_theme, build_start_menu_theme, OwnedTargetStyles, RuntimeTheme, TargetStyles,
+    Theme, ThemeParams, WINDOW_GLASS_SPLIT,
 };

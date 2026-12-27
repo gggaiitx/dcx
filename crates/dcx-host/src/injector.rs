@@ -82,8 +82,8 @@ fn read_wstr(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// All currently-running Explorer.exe process ids.
-fn explorer_pids() -> Vec<u32> {
+/// Pids of every running process whose executable name matches `exe_name`.
+fn process_pids(exe_name: &str) -> Vec<u32> {
     let mut pids = Vec::new();
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE {
@@ -94,7 +94,7 @@ fn explorer_pids() -> Vec<u32> {
     if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
         loop {
             let name = read_wstr(&pe.sz_exe_file);
-            if name.eq_ignore_ascii_case("explorer.exe") {
+            if name.eq_ignore_ascii_case(exe_name) {
                 pids.push(pe.th32_process_id);
             }
             if unsafe { Process32NextW(snap, &mut pe) } == 0 {
@@ -104,6 +104,16 @@ fn explorer_pids() -> Vec<u32> {
     }
     unsafe { CloseHandle(snap) };
     pids
+}
+
+/// All currently-running Explorer.exe process ids.
+fn explorer_pids() -> Vec<u32> {
+    process_pids("explorer.exe")
+}
+
+/// The Start menu host process (Win11 XAML Start menu).
+fn start_menu_pids() -> Vec<u32> {
+    process_pids("StartMenuExperienceHost.exe")
 }
 
 /// Whether `pid` already hosts a module whose name (or path) matches `name`.
@@ -250,21 +260,33 @@ pub fn spawn_watchdog() {
                 thread::sleep(Duration::from_millis(250));
                 continue;
             }
-            if !dock_enabled() {
+            let dock_on = dock_enabled();
+            if !dock_on {
                 if !logged_off {
                     logged_off = true;
-                    println!("[dcx-host] taskbar style switched off — not injecting");
+                    println!("[dcx-host] taskbar style switched off — explorer not injected");
                 }
-                // The old shell is about to be replaced by the settings window;
-                // forget the pids so a later re-enable injects the new shell.
-                injected.clear();
-                retry.clear();
-                thread::sleep(Duration::from_secs(1));
-                continue;
+            } else {
+                logged_off = false;
             }
-            logged_off = false;
-            let pids = explorer_pids();
-            for &pid in &pids {
+            let explorer = if dock_on { explorer_pids() } else { Vec::new() };
+            let start_menu = start_menu_pids();
+            let mut targets: Vec<(u32, &'static str)> = Vec::new();
+            for &pid in &explorer {
+                targets.push((pid, "explorer"));
+            }
+            for &pid in &start_menu {
+                targets.push((pid, "start menu"));
+            }
+            // Forget PIDs that have exited or that are no longer a target (the
+            // old Explorer after the dock switch restarted it).
+            let mut alive: HashSet<u32> = HashSet::new();
+            alive.extend(explorer.iter().copied());
+            alive.extend(start_menu.iter().copied());
+            injected.retain(|pid| alive.contains(pid));
+            retry.retain(|pid, _| alive.contains(pid));
+
+            for (pid, label) in targets {
                 if injected.contains(&pid) {
                     continue;
                 }
@@ -276,7 +298,7 @@ pub fn spawn_watchdog() {
                         }
                     }
                     if inject(pid) {
-                        println!("[dcx-host] injected dcx_engine into explorer pid {pid}");
+                        println!("[dcx-host] injected dcx_engine into {label} pid {pid}");
                         injected.insert(pid);
                         retry.remove(&pid);
                     } else {
@@ -288,7 +310,7 @@ pub fn spawn_watchdog() {
                         };
                         retry.insert(pid, (failures, now + delay));
                         eprintln!(
-                            "[dcx-host] failed to inject explorer pid {pid} (attempt {failures}; \
+                            "[dcx-host] failed to inject {label} pid {pid} (attempt {failures}; \
                              retry in {} s — is wh_injector.exe / dcx_engine.dll present?)",
                             delay.as_secs()
                         );
@@ -298,12 +320,115 @@ pub fn spawn_watchdog() {
                     retry.remove(&pid);
                 }
             }
-            // Forget PIDs that have exited (e.g. Explorer restarted).
-            injected.retain(|pid| pids.contains(pid));
-            retry.retain(|pid, _| pids.contains(pid));
             thread::sleep(Duration::from_secs(5));
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Start menu defaults
+// ---------------------------------------------------------------------------
+
+/// Make the all-apps grid the Start menu's default view
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Start\AllAppsViewMode = 1`).
+/// Returns true when the value had to be changed.
+fn ensure_start_menu_grid_view() -> bool {
+    if !supported() {
+        return false;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            name: *const u16,
+            reserved: *mut u32,
+            ty: *mut u32,
+            data: *mut u8,
+            cb: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            name: *const u16,
+            reserved: u32,
+            ty: u32,
+            data: *const u8,
+            cb: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const KEY_QUERY_VALUE: u32 = 0x0001;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_DWORD: u32 = 4;
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    unsafe {
+        let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Start");
+        let mut key: isize = 0;
+        let err = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut key,
+        );
+        if err != 0 || key == 0 {
+            return false;
+        }
+        let name = wide("AllAppsViewMode");
+        let mut ty: u32 = 0;
+        let mut data: u32 = 0;
+        let mut cb: u32 = 4;
+        let qerr = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            core::ptr::null_mut(),
+            &mut ty,
+            &mut data as *mut u32 as *mut u8,
+            &mut cb,
+        );
+        if qerr == 0 && ty == REG_DWORD && cb == 4 && data == 1 {
+            RegCloseKey(key);
+            return false;
+        }
+        let value: u32 = 1;
+        let serr = RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_DWORD,
+            &value as *const u32 as *const u8,
+            4,
+        );
+        RegCloseKey(key);
+        if serr != 0 {
+            eprintln!("[dcx-host] failed to set Start AllAppsViewMode=1 (error {serr})");
+            return false;
+        }
+        true
+    }
+}
+
+/// Ensure the Start menu opens as a grid by default. A fresh
+/// StartMenuExperienceHost process picks the registry value up on its next
+/// open, so when the value had to change the running host is restarted.
+pub fn ensure_start_menu_defaults() {
+    if ensure_start_menu_grid_view() {
+        println!("[dcx-host] Start menu default view set to grid — restarting StartMenuExperienceHost");
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -339,13 +464,19 @@ pub fn inject_now() -> Result<(), String> {
     if is_paused() {
         return Err("正在恢复任务栏，注入已暂停".to_string());
     }
-    let pids = explorer_pids();
-    if pids.is_empty() {
+    let mut targets: Vec<(u32, &'static str)> = Vec::new();
+    for pid in explorer_pids() {
+        targets.push((pid, "explorer"));
+    }
+    for pid in start_menu_pids() {
+        targets.push((pid, "start menu"));
+    }
+    if targets.is_empty() {
         return Err("没有发现 explorer.exe".to_string());
     }
-    let missing: Vec<u32> = pids
+    let missing: Vec<(u32, &'static str)> = targets
         .into_iter()
-        .filter(|&pid| !has_module(pid, "dcx_engine.dll"))
+        .filter(|(pid, _)| !has_module(*pid, "dcx_engine.dll"))
         .collect();
     if missing.is_empty() {
         return Ok(());
@@ -360,7 +491,11 @@ pub fn inject_now() -> Result<(), String> {
             ));
         }
     }
-    let failed: Vec<u32> = missing.into_iter().filter(|&pid| !inject(pid)).collect();
+    let failed: Vec<u32> = missing
+        .into_iter()
+        .filter(|(pid, _)| !inject(*pid))
+        .map(|(pid, _)| pid)
+        .collect();
     if failed.is_empty() {
         ENGINE_STATE.store(ENGINE_ATTACHED, Ordering::Relaxed);
         Ok(())
@@ -370,7 +505,7 @@ pub fn inject_now() -> Result<(), String> {
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        Err(format!("explorer pid {list} 注入失败，详见宿主控制台"))
+        Err(format!("pid {list} 注入失败，详见宿主控制台"))
     }
 }
 

@@ -443,6 +443,151 @@ pub struct ThemeParams {
     pub height: u32,
 }
 
+/// Start-menu (StartMenuExperienceHost.exe) theme.
+///
+/// Rules are applied by the same `RuleEngine` as the taskbar theme, but the
+/// engine selects this builder when the injected process is the Start menu
+/// host; the taskbar theme's selectors never match there.
+pub fn build_start_menu_theme() -> RuntimeTheme {
+    fn rule(target: &str, styles: &[&str]) -> OwnedTargetStyles {
+        OwnedTargetStyles {
+            target: target.into(),
+            styles: styles.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    let target_styles = vec![
+        // Layout: wider and shorter than the stock Start panel, anchored just
+        // above the taskbar (the stock panel keeps a 12 DIP gap).
+        rule(
+            "Grid#MainMenu",
+            &[
+                "Width=1020",
+                "Height=560",
+                "VerticalAlignment=Bottom",
+                "HorizontalAlignment=Center",
+            ],
+        ),
+        rule(
+            "Border#StartDropShadow",
+            &["Height=560", "VerticalAlignment=Bottom"],
+        ),
+        rule(
+            "Border#MainMenuHighContrastBorder",
+            &["Height=560", "VerticalAlignment=Bottom"],
+        ),
+        rule(
+            "Border#DropShadowDismissTarget",
+            &["Height=560", "VerticalAlignment=Bottom"],
+        ),
+        // Panel: frosted glass with generous corner radius and a hairline
+        // highlight, replacing the square-ish default Start surface.
+        rule(
+            "Border#AcrylicBorder",
+            &[
+                "CornerRadius=28",
+                "Background:=$StartGlass",
+                "BorderBrush:=#40FFFFFF",
+                "BorderThickness=1",
+            ],
+        ),
+        rule("Border#StartDropShadow", &["CornerRadius=28"]),
+        rule("Border#MainMenuHighContrastBorder", &["CornerRadius=28"]),
+        rule("Border#AcrylicOverlay", &["Background:=Transparent"]),
+        // One-page grid: hide the pinned strip, the "All apps" heading and the
+        // alphabetical group headers so every app tile flows in one grid.
+        rule("Grid#PinnedListHeaderGrid", &["Visibility=Collapsed"]),
+        rule("StartMenu.PinnedList#StartMenuPinnedList", &["Visibility=Collapsed"]),
+        rule("Grid#AllListHeading", &["Visibility=Collapsed"]),
+        rule(
+            "GridViewHeaderItem",
+            &["Visibility=Collapsed", "Width=0", "Height=0"],
+        ),
+        rule("Grid#TopLevelSuggestionsRoot", &["Visibility=Collapsed"]),
+
+        // Compact tiles: 88 x 80 DIP lets 11 columns fit a 1020 DIP panel so 52
+        // shortcuts land on one page of five rows.
+        rule(
+            "GridView#AllAppsGrid > * > GridViewItem > * > ContentPresenter > Grid",
+            &["Width=88", "Height=80"],
+        ),
+        // The page is sized to fit every tile; disable the empty scroll rail.
+        rule(
+            "GridView#AllAppsGrid > * > ScrollViewer",
+            &["VerticalScrollBarVisibility=Disabled", "VerticalScrollMode=Disabled"],
+        ),
+        // Search box: pill with a light fill and teal hairline.
+        rule(
+            "StartMenu.SearchBoxToggleButton > * > Border#BorderElement",
+            &[
+                "CornerRadius=16",
+                "Background:=#73FFFFFF",
+                "BorderBrush:=#4D0E7C7E",
+                "BorderThickness=1",
+            ],
+        ),
+        // Section headers in the DCX teal accent.
+        rule(
+            "TextBlock#PinnedListHeaderText",
+            &[
+                "FontSize=12",
+                "Foreground:=#FF0E7C7E",
+            ],
+        ),
+        rule(
+            "TextBlock#AllListHeadingText",
+            &[
+                "FontSize=12",
+                "Foreground:=#FF0E7C7E",
+            ],
+        ),
+        rule(
+            "GridViewHeaderItem > * > TextBlock#Text",
+            &["FontSize=12", "Foreground:=#FF0E7C7E"],
+        ),
+        // Rounded hover plates on pinned tiles and app-list rows.
+        rule(
+            "GridView#PinnedList > * > Border#ContentBorder",
+            &["CornerRadius=14"],
+        ),
+        rule(
+            "GridView#AllAppsGrid > * > Border#ContentBorder",
+            &["CornerRadius=10"],
+        ),
+        rule(
+            "GridView#AllAppsGrid > * > Border#ContentBorder > * > Border#BackgroundBorder",
+            &["CornerRadius=10"],
+        ),
+        rule(
+            "GridView#AllAppsGrid > * > Border#ContentBorder > * > Border#HighContrastBorder",
+            &["CornerRadius=10"],
+        ),
+        rule(
+            "Microsoft.UI.Xaml.Controls.DropDownButton#ViewSelectionButton > * > Grid#RootGrid",
+            &["CornerRadius=16"],
+        ),
+        // Footer buttons: rounded pills to match the panel.
+        rule(
+            "StartDocked.NavigationPaneButton#UserTileButton > * > Border#BackgroundBorder",
+            &["CornerRadius=12"],
+        ),
+        rule(
+            "StartDocked.NavigationPaneButton#PowerButton > * > Border#BackgroundBorder",
+            &["CornerRadius=12"],
+        ),
+        rule(
+            "AppListView#NavigationPanePlacesListView > * > Border#BackgroundBorder",
+            &["CornerRadius=12"],
+        ),
+    ];
+    RuntimeTheme {
+        target_styles,
+        style_constants: vec![
+            "StartGlass=<WindhawkBlur BlurAmount=\"30\" TintColor=\"{ThemeResource SystemChromeMediumColor}\" TintOpacity=\"0.72\" />"
+                .into(),
+        ],
+    }
+}
+
 /// Owned counterpart of [`TargetStyles`] so a theme can be built at runtime.
 pub struct OwnedTargetStyles {
     pub target: String,

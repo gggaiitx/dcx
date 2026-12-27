@@ -148,7 +148,7 @@ fn main() {
     println!("DCX desktop enhancement host");
     println!("  corners  : uniform window corners");
     println!("  settings : one window for the platform and every standalone app");
-    println!("  engine   : auto-injected into Explorer.exe (Win11 only)");
+    println!("  engine   : auto-injected into Explorer.exe + StartMenuExperienceHost.exe (Win11 only)");
 
     match selftest_ms {
         Some(ms) => {
@@ -174,7 +174,9 @@ fn main() {
             platform.with_high_res_timer(true).register(Box::new(
                 dcx_effect_corners::CornerEffect::new(dcx_effect_corners::CornerConfig::default()),
             ));
-            // Keep Explorer styled even across shell restarts.
+            // Start menu opens tiled as a grid by default.
+            injector::ensure_start_menu_defaults();
+            // Keep Explorer and StartMenuExperienceHost styled even across restarts.
             injector::spawn_watchdog();
             // Sample whether Explorer actually hosts the engine, for the
             // "is this live?" indicator in the settings window.

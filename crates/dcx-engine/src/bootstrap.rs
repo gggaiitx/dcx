@@ -58,6 +58,7 @@ extern "system" {
     fn FindWindowW(class: *const u16, name: *const u16) -> isize;
     fn FindWindowExW(parent: isize, after: isize, class: *const u16, name: *const u16) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn SendMessageTimeoutW(
         hwnd: isize,
@@ -257,10 +258,92 @@ unsafe extern "system" fn cbt_proc(code: i32, wp: usize, lp: isize) -> isize {
 /// `SetValue` and the diagnostics connection both belong to that thread's XAML
 /// core; the reference keeps them together too. For the ABI-probe build the hook
 /// only carries the connect request.
+/// Locate the Start menu's own XAML window (a `Windows.UI.Core.CoreWindow`
+/// owned by this process). It only exists while the menu is open, so `connect`
+/// retries from the attach thread until the user opens Start.
+unsafe fn find_start_menu_window() -> isize {
+    let pid = dcx_win32::GetCurrentProcessId();
+    let class = wide("Windows.UI.Core.CoreWindow");
+    let mut after: isize = 0;
+    let mut fallback: isize = 0;
+    loop {
+        let hwnd = FindWindowExW(0, after, class.as_ptr(), core::ptr::null());
+        if hwnd == 0 {
+            return fallback;
+        }
+        after = hwnd;
+        let mut owner: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner != pid {
+            continue;
+        }
+        if IsWindowVisible(hwnd) != 0 {
+            return hwnd;
+        }
+        if fallback == 0 {
+            fallback = hwnd;
+        }
+    }
+}
+
+/// StartMenuExperienceHost.exe: hook the thread that owns the Start window's
+/// XAML core and run `do_attach` there, mirroring the taskbar path.
+unsafe fn connect_start_menu() -> HRESULT {
+    let target = find_start_menu_window();
+    if target == 0 {
+        return E_FAIL;
+    }
+    let tid = GetWindowThreadProcessId(target, core::ptr::null_mut());
+    if tid == 0 {
+        return E_FAIL;
+    }
+    let msg = RegisterWindowMessageW(wide("DCX_RunFromWindowThread").as_ptr());
+    HOOK_MSG.store(msg, Ordering::SeqCst);
+    TRAY_HWND.store(target, Ordering::SeqCst);
+    RUN_MSG.store(msg, Ordering::SeqCst);
+    crate::log(&format!(
+        "connect(start): hwnd=0x{target:X} tid={tid} msg=0x{msg:X}"
+    ));
+    let hook = SetWindowsHookExW(WH_CALLWNDPROC, Some(cbt_proc), 0, tid);
+    if hook == 0 {
+        crate::log(&format!(
+            "connect(start): SetWindowsHookEx failed, last error {}",
+            GetLastError()
+        ));
+        return E_FAIL;
+    }
+    let mut result: usize = 0;
+    let ok = SendMessageTimeoutW(
+        target,
+        msg,
+        0,
+        0,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        5000,
+        &mut result,
+    );
+    UnhookWindowsHookEx(hook);
+    crate::log(&format!(
+        "connect(start): send ok={ok} fired={} attached={}",
+        FIRED.load(Ordering::Relaxed),
+        ATTACHED.load(Ordering::SeqCst)
+    ));
+    if ATTACHED.load(Ordering::SeqCst) {
+        spawn_settings_watch();
+        schedule_apply(target, msg);
+        S_OK
+    } else {
+        E_FAIL
+    }
+}
+
 pub fn connect() -> HRESULT {
     unsafe {
         if ATTACHED.load(Ordering::SeqCst) {
             return S_OK;
+        }
+        if crate::is_start_menu() {
+            return connect_start_menu();
         }
         // Exactly what the reference targets (`GetTaskbarUiWnd`): the
         // DesktopWindowContentBridge child of the taskbar, not Shell_TrayWnd
@@ -378,6 +461,15 @@ fn schedule_apply(tray: isize, msg: u32) {
             post_to_taskbar(tray, msg, 1);
         }
     });
+}
+
+/// Ask the attached XAML thread to run an apply (and Start layout) pass soon.
+pub(crate) fn request_apply() {
+    let target = TRAY_HWND.load(Ordering::SeqCst);
+    let msg = RUN_MSG.load(Ordering::SeqCst);
+    if target != 0 && msg != 0 {
+        post_to_taskbar(target, msg, 1);
+    }
 }
 
 /// Marshal a call onto the taskbar UI thread (the only thread allowed to touch
