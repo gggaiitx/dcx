@@ -587,5 +587,36 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
         styles: vec![format!("Padding=10,$IconGapEdge,3,$IconGapEdge")],
     });
 
+    // --- System tray: one hover tile for every icon ------------------------
+    // The static theme was tuned for an older shell build: it gives
+    // `ChevronIconView` and `OmniButton` `$TrayPadding` + radius 10, but zeroes
+    // the padding of every stack icon (`StackListView#IconStack > ... >
+    // IconView`). On 26200 that makes the IME / app icons draw a 38.4 DIP
+    // tall, ~4 DIP radius hover rectangle whose width follows the content
+    // template (32 vs 44 DIP), while the quick-settings and clock pills are
+    // 30.4 DIP tall with radius 10. Normalize every single-icon tray button
+    // to one 36 DIP slot: 2 DIP inset on each side leaves a 32 x 30.4 DIP
+    // hover tile with radius 10, and adjacent slots — including the
+    // OmniButton pills, which already have the same inset — sit 4 DIP apart.
+    // `ShowDesktopStack` is deliberately not listed: its 12 DIP strip is the
+    // show-desktop edge, not a hoverable icon.
+    for target in [
+        "SystemTray.Stack#MainStack > * > SystemTray.IconView#SystemTrayIcon",
+        "SystemTray.Stack#NotifyIconStack > * > SystemTray.IconView#SystemTrayIcon",
+        "SystemTray.Stack#NonActivatableStack > * > SystemTray.IconView#SystemTrayIcon",
+        "SystemTray.Stack#SecondaryClockStack > * > SystemTray.IconView#SystemTrayIcon",
+        "SystemTray.ChevronIconView",
+    ] {
+        theme.target_styles.push(OwnedTargetStyles {
+            target: target.into(),
+            styles: vec![
+                "Width=36".into(),
+                "Margin=0".into(),
+                "Padding=$TrayPadding".into(),
+                "CornerRadius=10".into(),
+            ],
+        });
+    }
+
     theme
 }
