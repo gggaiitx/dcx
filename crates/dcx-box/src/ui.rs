@@ -18,12 +18,6 @@ pub fn app_icon() -> egui::IconData {
     }
 }
 
-/// The same icon as a texture for the taskbar tile, so the slot shows the
-/// application's real identity instead of a hand-drawn glyph.
-pub fn app_icon_image() -> egui::ColorImage {
-    egui::ColorImage::from_rgba_unmultiplied([APP_ICON_PX as usize, APP_ICON_PX as usize], APP_ICON)
-}
-
 /// Load a system CJK font into egui so Chinese labels render. egui's bundled
 /// fonts have no CJK coverage and every tab label here is Chinese.
 ///

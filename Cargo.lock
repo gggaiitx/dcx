@@ -903,7 +903,6 @@ name = "dcx-box"
 version = "0.1.5"
 dependencies = [
  "dcx-organizer",
- "dcx-settings",
  "dcx-win32",
  "eframe",
  "egui",

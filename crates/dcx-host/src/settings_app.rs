@@ -44,7 +44,7 @@
 //!     through `ABM_SETSTATE` on click — it bypasses the debounce and the file,
 //!     because Windows is the one that stores it.
 
-use dcx_organizer::{Config as BoxConfig, OpenMode, Organizer as BoxOrganizer};
+use dcx_organizer::{Config as BoxConfig, Organizer as BoxOrganizer};
 use dcx_settings::{
     HoverEffect, Settings, Spacing, TaskbarShape, UiTheme, DEFAULT_MAX_WIDTH, MAX_ICON_SCALE,
     MAX_ICON_SPACING, MAX_TASKBAR_HEIGHT, MIN_ICON_SCALE, MIN_ICON_SPACING, MIN_TASKBAR_HEIGHT,
@@ -67,6 +67,9 @@ static START_PAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 static FOCUS_REQUEST: AtomicBool = AtomicBool::new(false);
 /// Result of a background 「重新应用」 injection, picked up by the next frame.
 static REAPPLY_RESULT: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+/// Result of switching the dock (taskbar style) master switch: enabling
+/// injects the engine, disabling restarts Explorer to unload it.
+static DOCK_RESULT: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
 /// Result of a background library migration: `(new root, outcome)`.
 static MIGRATE_RESULT: std::sync::Mutex<
     Option<(
@@ -1514,6 +1517,9 @@ struct SettingsApp {
     shell_state_at: Instant,
     /// 「重新应用」 is injecting on a worker thread.
     reapply_busy: bool,
+    /// Switching the dock master switch is injecting into / restarting the
+    /// shell on a worker thread.
+    dock_busy: bool,
     /// A library migration is running on a worker thread.
     migrate_busy: bool,
     /// Per-category counts shown on the rule card. `counts()` scans the whole
@@ -1616,6 +1622,7 @@ impl SettingsApp {
             autostart: crate::autostart::is_enabled(),
             shell_state_at: Instant::now(),
             reapply_busy: false,
+            dock_busy: false,
             migrate_busy: false,
             bx_counts: Vec::new(),
             bx_counts_at: None,
@@ -1702,7 +1709,13 @@ impl SettingsApp {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             let dirty = self.s != self.saved;
-            status_block(ui, p, dirty, self.error.as_deref());
+            status_block(
+                ui,
+                p,
+                dirty,
+                self.error.as_deref(),
+                self.s.taskbar_enabled,
+            );
         });
     }
 
@@ -1787,7 +1800,7 @@ impl SettingsApp {
     /// watchdog and the other pages use, so this cannot drift out of sync.
     fn module_card(&self, ui: &mut egui::Ui, p: &Palette) {
         card(ui, p, |ui| {
-            let (engine, engine_color) = engine_state_text(p);
+            let (engine, engine_color) = engine_state_text(p, self.s.taskbar_enabled);
             // The old 「当前配置」 row was the only config shown; it belongs
             // here as the engine module's detail, not as the whole platform's.
             let engine_sub = format!("dcx_engine.dll · {}", summary(&self.s));
@@ -4462,7 +4475,6 @@ impl SettingsApp {
     fn box_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut enabled = self.bx.enabled;
         let mut auto_classify = self.bx.auto_classify;
-        let mut hover_open = self.bx.open_mode == OpenMode::Hover;
         let mut hotkey_on = self.bx.hotkey_enabled;
         let mut hotkey = self.bx.hotkey.clone();
 
@@ -4473,7 +4485,7 @@ impl SettingsApp {
                 p,
                 RowIcon::BoxGlyph,
                 "启用收纳盒",
-                "本页唯一主开关：同时更新应用启停与引擎槽位；按钮固定于任务栏图标右侧",
+                "启用后收纳盒作为普通应用窗口显示在任务栏（不占用固定槽位）；关闭后停止进程并移除任务栏图标",
                 |ui| {
                     switch(ui, p, &mut enabled);
                 },
@@ -4489,17 +4501,6 @@ impl SettingsApp {
                 "没有手动调整过的文件，按下面的扩展名规则自动归入分类",
                 |ui| {
                     switch(ui, p, &mut auto_classify);
-                },
-            );
-            row_separator(ui, p);
-            row_tight(
-                ui,
-                p,
-                RowIcon::BoxGlyph,
-                "悬停即展开",
-                "关闭后只有点击按钮才展开，指针扫过任务栏不会误触",
-                |ui| {
-                    switch(ui, p, &mut hover_open);
                 },
             );
             row_separator(ui, p);
@@ -4528,17 +4529,11 @@ impl SettingsApp {
         let enable_changed = enabled != self.bx.enabled;
         if enable_changed
             || auto_classify != self.bx.auto_classify
-            || hover_open != (self.bx.open_mode == OpenMode::Hover)
             || hotkey_on != self.bx.hotkey_enabled
             || hotkey != self.bx.hotkey
         {
             self.bx.enabled = enabled;
             self.bx.auto_classify = auto_classify;
-            self.bx.open_mode = if hover_open {
-                OpenMode::Hover
-            } else {
-                OpenMode::Click
-            };
             self.bx.hotkey_enabled = hotkey_on;
             self.bx.hotkey = hotkey;
             if !enabled && enable_changed {
@@ -4559,31 +4554,32 @@ impl SettingsApp {
         }
 
         ui.add_space(18.0);
-        // One rule, no knobs: the button sits in the band the engine reserves
-        // right after the last program icon. The three old modes all resolved to
-        // the same measured number and only made the button look unstable, so
-        // this card now reports the position instead of configuring it.
-        caption(ui, p, "任务栏按钮");
-        let live_x = current_tile_x();
+        // The box is a normal taskbar application now: the shell owns the icon
+        // and its order among the other running apps. No engine slot, no fixed
+        // x coordinate, no extra permission — the dock may even be switched off.
+        caption(ui, p, "任务栏图标与面板");
         card(ui, p, |ui| {
             row_tight(
                 ui,
                 p,
                 RowIcon::BoxGlyph,
-                "位置",
-                "自动固定在最后一个程序图标之后；图标增减时整体平移，不会压到其它按钮上",
+                "任务栏图标",
+                "跟随系统任务栏排列，像其他应用一样；启用后点击图标即可展开面板",
                 |ui| {
-                    ui.label(RichText::new("自动").size(12.0).color(p.tertiary));
+                    ui.label(RichText::new("普通应用").size(12.0).color(p.tertiary));
                 },
             );
             row_separator(ui, p);
-            let sub = match live_x {
-                Some(x) => format!("当前 x = {x} 物理像素（由注入引擎量出的图标行末尾）"),
-                None => "尚未读到按钮位置，请先启动收纳盒".to_string(),
-            };
-            row_info(ui, p, RowIcon::Info, "当前坐标", &sub, |ui| {
-                ui.label(RichText::new("").size(12.0).color(p.secondary));
-            });
+            row_info(
+                ui,
+                p,
+                RowIcon::Info,
+                "面板位置",
+                "默认显示在任务栏上方居中；拖动标题栏可移动，双击标题栏复位",
+                |ui| {
+                    ui.label(RichText::new("").size(12.0).color(p.secondary));
+                },
+            );
             row_separator(ui, p);
             row_tight(
                 ui,
@@ -4774,9 +4770,17 @@ impl SettingsApp {
             ui.add_space(2.0);
             // Injecting on a non-Win11 shell would just start an engine that
             // never connects, so 「重新应用」 is disabled there too.
-            let can_reapply = can_style && !self.reapply_busy;
-            let reapply = standard_button(ui, p, "重新应用", can_reapply)
-                .on_disabled_hover_text("此系统不支持任务栏样式（需要 Windows 11 的 XAML 任务栏）");
+            let can_reapply =
+                can_style && self.s.taskbar_enabled && !self.reapply_busy && !self.dock_busy;
+            let reapply = standard_button(ui, p, "重新应用", can_reapply).on_disabled_hover_text(
+                if !can_style {
+                    "此系统不支持任务栏样式（需要 Windows 11 的 XAML 任务栏）"
+                } else if !self.s.taskbar_enabled {
+                    "任务栏样式已停用，请先打开上方总开关"
+                } else {
+                    "任务栏样式正在切换，请稍候"
+                },
+            );
             if reapply.clicked() {
                 // Rewrites the file, which bumps mtime and forces a reload even
                 // when the content is unchanged (e.g. after an Explorer restart).
@@ -4867,6 +4871,18 @@ impl SettingsApp {
             }
         }
         if self.reapply_busy {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        // Pick up the dock master switch result.
+        if let Ok(mut slot) = DOCK_RESULT.lock() {
+            if let Some(r) = slot.take() {
+                self.dock_busy = false;
+                if let Err(e) = r {
+                    self.error = Some(format!("任务栏样式切换失败：{e}"));
+                }
+            }
+        }
+        if self.dock_busy {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         // Pick up a finished library migration.
@@ -4979,8 +4995,10 @@ impl SettingsApp {
                                     ui,
                                     &p,
                                     "任务栏样式",
-                                    if style_supported() {
+                                    if style_supported() && self.s.taskbar_enabled {
                                         "任务栏形状、图标缩放、高度、间距与自动隐藏"
+                                    } else if style_supported() {
+                                        "任务栏样式已停用：任务栏保持系统默认，独立应用照常可用"
                                     } else if dcx_win32::platform::simulated() {
                                         "诊断模式：已强制停用任务栏样式"
                                     } else {
@@ -5076,18 +5094,68 @@ impl SettingsApp {
                                                 capability_banner(ui, &p);
                                                 ui.add_space(18.0);
                                             }
-                                            // One gate for the whole feature: every widget
-                                            // below (including the hand-painted ones) goes
-                                            // through `Ui::interact`, so egui's disabled
-                                            // scope both denies input and fades the paint.
-                                            ui.add_enabled_ui(style_ok, |ui| {
-                                                if !style_ok {
+                                            let mut dock_on = self.s.taskbar_enabled;
+                                            if style_ok {
+                                                caption(ui, &p, "常规");
+                                                card(ui, &p, |ui| {
+                                                    row_tight(
+                                                        ui,
+                                                        &p,
+                                                        RowIcon::Shape,
+                                                        "启用任务栏样式（Dock）",
+                                                        if self.dock_busy {
+                                                            "正在切换任务栏样式，请稍候…"
+                                                        } else if dock_on {
+                                                            "胶囊/卡片任务栏与悬停放大；关闭后任务栏恢复系统默认，独立应用与快捷键不受影响"
+                                                        } else {
+                                                            "已停用：任务栏保持系统默认；桌面收纳盒、文件检索、桌面信息岛、桌面快照仍可启用与快捷键拉起"
+                                                        },
+                                                        |ui| {
+                                                            if switch(ui, &p, &mut dock_on)
+                                                                && !self.dock_busy
+                                                            {
+                                                                // handled below
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                if dock_on != self.s.taskbar_enabled && !self.dock_busy {
+                                                    self.s.taskbar_enabled = dock_on;
+                                                    // Persist first: the host watchdog
+                                                    // reads this file to decide whether
+                                                    // to inject the new Explorer.
+                                                    self.persist();
+                                                    if self.s == self.saved {
+                                                        self.dock_busy = true;
+                                                        if let Ok(mut slot) = DOCK_RESULT.lock() {
+                                                            *slot = None;
+                                                        }
+                                                        std::thread::spawn(move || {
+                                                            let r = if dock_on {
+                                                                crate::injector::resume();
+                                                                crate::injector::inject_now()
+                                                            } else {
+                                                                crate::shutdown::restart_shell_keep_host()
+                                                            };
+                                                            if let Ok(mut slot) = DOCK_RESULT.lock() {
+                                                                *slot = Some(r);
+                                                            }
+                                                        });
+                                                    }
+                                                }
+                                                ui.add_space(18.0);
+                                            }
+                                            // The style cards only make sense while the
+                                            // dock itself is enabled.
+                                            let cards_on = style_ok && self.s.taskbar_enabled;
+                                            ui.add_enabled_ui(cards_on, |ui| {
+                                                if !cards_on {
                                                     // This app overrides `Visuals` heavily,
                                                     // so the stock fade target is a very
                                                     // pale wash. A second pass of opacity
-                                                    // makes the whole page read as inactive
-                                                    // instead of "still colourful, just
-                                                    // slightly lighter".
+                                                    // makes the page read as inactive instead
+                                                    // of "still colourful, just slightly
+                                                    // lighter".
                                                     ui.multiply_opacity(0.62);
                                                 }
                                                 caption(ui, &p, "外观");
@@ -5095,10 +5163,12 @@ impl SettingsApp {
                                                 ui.add_space(18.0);
                                                 caption(ui, &p, "尺寸与间距");
                                                 self.metrics_card(ui, &p);
+                                            });
+                                            if style_ok {
                                                 ui.add_space(18.0);
                                                 caption(ui, &p, "行为");
                                                 self.behavior_card(ui, &p);
-                                            });
+                                            }
                                         }
                                         Page::Box => self.box_page(ui, &p),
                                         Page::Search => self.search_cards(ui, &p),
@@ -5190,26 +5260,6 @@ fn summary(s: &Settings) -> String {
         s.icon_spacing.between,
         s.effective_max_width()
     )
-}
-
-/// Physical x of the tile, published once a second by `dcx-box.exe` in
-/// `%LOCALAPPDATA%\dcx\box_ui.txt`. Used by 「锁定当前位置」 so the settings
-/// centre needs no new IPC channel with the app process.
-fn current_tile_x() -> Option<i32> {
-    let mut p = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    p.push("dcx");
-    p.push("box_ui.txt");
-    let text = std::fs::read_to_string(p).ok()?;
-    text.lines().find_map(|line| {
-        let (k, v) = line.split_once('=')?;
-        if k.trim() == "tile_x" {
-            v.trim().parse::<f32>().ok().map(|x| x.round() as i32)
-        } else {
-            None
-        }
-    })
 }
 
 fn reveal_settings() {
@@ -6743,8 +6793,11 @@ fn state_row(
     });
 }
 
-fn engine_state_text(p: &Palette) -> (String, Color32) {
+fn engine_state_text(p: &Palette, dock_enabled: bool) -> (String, Color32) {
     use crate::injector::{ENGINE_ABSENT, ENGINE_ATTACHED, ENGINE_UNSUPPORTED};
+    if dcx_win32::platform::taskbar_style_supported() && !dock_enabled {
+        return ("已停用".to_string(), p.warn);
+    }
     match crate::injector::engine_state() {
         ENGINE_ATTACHED => ("已注入 explorer".to_string(), p.ok),
         ENGINE_ABSENT => ("未注入".to_string(), p.warn),
@@ -6753,7 +6806,13 @@ fn engine_state_text(p: &Palette) -> (String, Color32) {
     }
 }
 
-fn status_block(ui: &mut egui::Ui, p: &Palette, dirty: bool, error: Option<&str>) {
+fn status_block(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    dirty: bool,
+    error: Option<&str>,
+    dock_enabled: bool,
+) {
     use crate::injector::{ENGINE_ABSENT, ENGINE_ATTACHED, ENGINE_UNSUPPORTED};
     let (text, color) = if let Some(e) = error {
         (e.to_string(), p.warn)
@@ -6761,6 +6820,8 @@ fn status_block(ui: &mut egui::Ui, p: &Palette, dirty: bool, error: Option<&str>
         ("应用中…".to_string(), p.secondary)
     } else if !style_supported() {
         // Do not claim "已写入 · 引擎未注入": no injection was even attempted.
+        ("任务栏样式已停用 · 独立功能可用".to_string(), p.warn)
+    } else if !dock_enabled {
         ("任务栏样式已停用 · 独立功能可用".to_string(), p.warn)
     } else {
         match crate::injector::engine_state() {

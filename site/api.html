@@ -427,10 +427,10 @@ print(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))</pre>
         </ul>
 
         <h3>不要改的线协议</h3>
-        <p><code class="code-inline">settings.toml</code>、<code class="code-inline">organizer.toml</code>、<code class="code-inline">apps.toml</code>、<code class="code-inline">box_slot.txt</code>、<code class="code-inline">box_host_alive</code>、<code class="code-inline">no_reserve</code> 是引擎与收纳盒之间的稳定契约：文件名与语义都不改。新增应用<strong>不需要替换</strong> <code class="code-inline">dcx_engine.dll</code>。</p>
+        <p><code class="code-inline">settings.toml</code>（含任务栏样式 Dock 总开关 <code class="code-inline">taskbar_enabled</code>）、<code class="code-inline">organizer.toml</code>、<code class="code-inline">apps.toml</code> 是宿主、引擎与应用之间的稳定契约。收纳盒已是普通任务栏应用，不再与引擎交换槽位文件；新增应用<strong>不需要替换</strong> <code class="code-inline">dcx_engine.dll</code>，Dock 关闭时四个独立应用照常可用。</p>
         <div class="callout warn">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17h.01"/></svg>
-          <p>引擎 DLL 被 Explorer 映射时不能直接覆盖：先 <code class="code-inline">mv</code> 旧文件再 <code class="code-inline">cp</code> 新文件，随后用 <code class="code-inline">grep -a "box_slot.txt"</code> 确认产物带槽位代码，并重算 <code class="code-inline">SHA256SUMS.txt</code>。</p>
+          <p>引擎 DLL 被 Explorer 映射时不能直接覆盖：先 <code class="code-inline">mv</code> 旧文件再 <code class="code-inline">cp</code> 新文件，并重算 <code class="code-inline">SHA256SUMS.txt</code>。</p>
         </div>
 
         <div class="pager">

@@ -79,6 +79,11 @@ pub const MAX_ICON_SPACING: i32 = 6;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Master switch for the taskbar style (dock). `false` keeps the taskbar
+    /// on the system default and lets the host skip injecting `dcx_engine.dll`
+    /// into Explorer; the standalone apps and their hotkeys are unaffected.
+    #[serde(default = "default_true")]
+    pub taskbar_enabled: bool,
     /// Capsule vs card taskbar shape.
     pub taskbar_shape: TaskbarShape,
     /// Icon render scale in percent (`MIN_ICON_SCALE..=MAX_ICON_SCALE`).
@@ -143,9 +148,14 @@ pub enum UiTheme {
     Dark,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            taskbar_enabled: true,
             taskbar_shape: TaskbarShape::Capsule,
             icon_scale: DEFAULT_ICON_SCALE,
             legacy_icon_size: None,

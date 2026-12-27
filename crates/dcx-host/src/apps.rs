@@ -250,6 +250,12 @@ pub fn launch(id: &str) -> Result<(), String> {
     if id == "snip" {
         cmd.arg("--no-shot");
     }
+    // The box is resident while enabled: a host-launched instance starts
+    // minimized so its taskbar button is present without popping the panel.
+    // A manual double-click of the exe passes no flag and opens the panel.
+    if id == "box" {
+        cmd.arg("--minimized");
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 {}：{e}", entry.exe))?;

@@ -513,9 +513,8 @@ pub fn record_element(parent: u64, handle: u64, ty: &str, name: &str) {
     // A new (or recycled) task button invalidates the hover geometry table.
     if name == "TaskListButton" {
         hover::mark_dirty();
-        // …and moves the end of the app-icon row, which is where the file box
-        // tile is pinned. Sampling starts with the first button; later changes
-        // only need the sampler to be alive.
+        // A new button also re-checks the repeater layout for the hover
+        // geometry table (see `slot`).
         slot::note_change();
     }
     // The reference applies inside the callback, so new taskbar buttons get
@@ -542,9 +541,9 @@ pub fn apply_all() {
         apply_element(record, force);
     }
     // An engine that attaches to a shell which is *already* running may never see
-    // a new `TaskListButton`, and the slot sampler is started from exactly that
-    // event. `apply_all` runs on the taskbar UI thread right after attach, so it
-    // is the one place guaranteed to run in that case.
+    // a new `TaskListButton`, and the button watcher is started from exactly
+    // that event. `apply_all` runs on the taskbar UI thread right after attach,
+    // so it is the one place guaranteed to run in that case.
     slot::ensure_started();
     log("apply_all: done");
 }

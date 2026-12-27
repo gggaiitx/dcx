@@ -438,18 +438,11 @@ unsafe fn solve_and_write(st: &mut State, mx: f64) {
         *t -= fix;
     }
 
-    // Do not spill into the system tray — and, while the file-box tile is parked
-    // in the gap after the row, do not spill into that either: the tile is a
-    // top-level window of its own and cannot move, so a magnified button would
-    // simply be covered by it. Clamping the row's right edge to its *resting*
-    // right edge (`rest[last]` is a centre, so add half a button) keeps the
-    // magnifier inside the row; the wave loses a little spread near the tray, and
-    // everything else behaves as before.
+    // Do not spill into the system tray: clamping the row's right edge to the
+    // tray keeps the magnifier inside the row; the wave loses a little spread
+    // near the tray, and everything else behaves as before.
     let last = n - 1;
-    let mut limit = st.limit_x;
-    if crate::slot::tile_reserved() {
-        limit = limit.min(rest[last] + st.buttons[last].w * base / 2.0);
-    }
+    let limit = st.limit_x;
     let right = rest[last] + tx[last] + st.buttons[last].w * base * ss[last] / 2.0;
     if right > limit {
         let room = (limit - rest[last]).max(0.0);

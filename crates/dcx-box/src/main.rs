@@ -6,10 +6,11 @@
 //! dcx-host.exe   platform: tray + Explorer injection + settings centre
 //!      │  starts / stops this executable (apps.toml)
 //!      ▼
-//! dcx-box.exe    this process: taskbar tile + panel viewports + own icon
-//!      │  reads organizer.toml, writes box_host_alive
-//!      ▼
-//! dcx_engine.dll measures the taskbar slot, writes box_slot.txt
+//! dcx-box.exe    this process: a normal taskbar application window (the
+//!      │          panel); minimized while closed so its taskbar button stays
+//!      │          in the shell's normal app row. Independent of the dock
+//!      ▼          (taskbar theme) — it never asks the engine for a slot.
+//! %LOCALAPPDATA%\dcx\organizer.toml
 //! ```
 //!
 //! The box has **no settings UI**; all application settings are edited in the
@@ -25,7 +26,6 @@ mod desk_place;
 mod file_icon;
 mod model;
 mod shell_io;
-mod tile;
 mod ui;
 mod view;
 mod win;
@@ -83,6 +83,25 @@ fn install_panic_hook() {
     }));
 }
 
+/// Ask the running instance to open (or toggle) its panel: the host's hotkey
+/// uses the same timestamped marker file.
+fn touch_show_marker() {
+    let mut dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    dir.push("dcx");
+    let _ = std::fs::create_dir_all(&dir);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().to_string())
+        .unwrap_or_default();
+    let path = dir.join("box_show");
+    let tmp = dir.join(format!("box_show.tmp{}", std::process::id()));
+    if std::fs::write(&tmp, now).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 fn main() {
     enable_dpi_awareness();
     install_panic_hook();
@@ -93,14 +112,26 @@ fn main() {
         args.first().map(String::as_str),
         Some("--help") | Some("-h")
     ) {
-        println!("dcx-box [--help]");
-        println!("  (no option) : taskbar tile + file box panel");
+        println!("dcx-box [--help | --show | --minimized]");
+        println!("  (no option) : open the panel (normal double-click launch)");
+        println!("  --minimized : stay minimized; only the taskbar icon is shown (host residency)");
+        println!("  --show      : open the panel immediately (or raise the running instance)");
         println!("  settings are edited in dcx-host.exe --settings (application page)");
         return;
     }
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+    let request_show = args.iter().any(|a| a == "--show") || !start_minimized;
+    if request_show {
+        touch_show_marker();
+    }
 
     if already_running() {
-        println!("[dcx-box] already running in this session — exiting");
+        // A second launch (hotkey on demand, double-click, desktop shortcut)
+        // must raise the panel of the instance that is already resident.
+        println!(
+            "[dcx-box] already running in this session — {}",
+            if request_show { "showing panel" } else { "exiting" }
+        );
         return;
     }
 

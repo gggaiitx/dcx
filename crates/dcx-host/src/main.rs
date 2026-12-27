@@ -20,7 +20,8 @@
 //!                    winit allows one event loop per process.
 //!
 //! Host / engine / apps talk through files under `%LOCALAPPDATA%\dcx`:
-//! `settings.toml`, `organizer.toml`, `apps.toml`, `box_slot.txt`.
+//! `settings.toml`, `organizer.toml`, `apps.toml`. The box is a normal
+//! taskbar application now; the old `box_slot.txt` slot protocol is gone.
 
 // GUI subsystem so double-clicking the exe gives a tray app instead of a
 // console window that stays open for the session. Debug builds keep the

@@ -25,9 +25,6 @@ pub const FOOTER_H: f32 = 32.0;
 pub const LIST_ROW: f32 = 34.0;
 pub const CARD_W: f32 = 96.0;
 pub const CARD_H: f32 = 94.0;
-pub const TILE_SIZE: f32 = 40.0;
-pub const BTN_W: f32 = 44.0;
-pub const BTN_H: f32 = 42.0;
 /// Pointer travel before a chip press turns into a drag (points).
 const DRAG_TAB: f32 = 4.0;
 /// Thickness of the resize band along each panel edge. Kept small: the top
@@ -159,8 +156,6 @@ pub struct Skin {
     pub hover: Color32,
     pub pressed: Color32,
     pub divider: Color32,
-    pub tile_fill: Color32,
-    pub tile_hover: Color32,
     pub popup: Color32,
     pub danger: Color32,
     pub ok: Color32,
@@ -191,8 +186,6 @@ impl Skin {
             hover: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x0A),
             pressed: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x16),
             divider: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x10),
-            tile_fill: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x60),
-            tile_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x80),
             popup: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             danger: Color32::from_rgb(0xC4, 0x2B, 0x1C),
             ok: Color32::from_rgb(0x1F, 0x8A, 0x55),
@@ -215,8 +208,6 @@ impl Skin {
             hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x10),
             pressed: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x1C),
             divider: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14),
-            tile_fill: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x18),
-            tile_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x18),
             popup: Color32::from_rgb(0x2C, 0x2E, 0x32),
             danger: Color32::from_rgb(0xFF, 0x99, 0xA4),
             ok: Color32::from_rgb(0x6C, 0xCF, 0x91),

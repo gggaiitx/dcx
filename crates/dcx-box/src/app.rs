@@ -1,29 +1,21 @@
 //! The one and only event loop of `dcx-box.exe`.
 //!
-//! # What changed and why
+//! The process owns **one** borderless, transparent topmost window: the panel.
+//! It is a normal taskbar application window — the shell gives it an ordinary
+//! taskbar button positioned among the other running apps, and it is minimized
+//! while the panel is closed so that icon stays visible. There is no separate
+//! taskbar tile and no engine slot: the box no longer talks to `dcx_engine.dll`
+//! at all, so it keeps working with the dock switched off.
 //!
-//! Before the rewrite the tile lived in the main window and the panel in a
-//! deferred viewport whose position was pushed through asynchronous viewport
-//! commands every frame. Two problems followed directly from that:
-//!
-//! * **拖动失效** — the panel's egui coordinates fed back into a window that
-//!   was moving under the pointer, and the fallback OS-cursor state machine ran
-//!   in a frame loop winit was free to throttle.
-//! * **按钮漂移** — the tile's x came from `slot.left`, the right edge of the
-//!   *last app button*. Every program start/close moved that number, and the
-//!   engine's own 52 DIP reservation changes the pill width too, so the anchor
-//!   chased its own tail.
-//!
-//! Now there is one window, positioned with a synchronous `SetWindowPos`, and
-//! the default anchor is the tray's left edge — a number that does **not**
-//! depend on how many app buttons are open. A `TileMode::Fixed` option locks an
-//! absolute pixel position, and a short stability filter absorbs the residual
-//! tray-width jitter. See [`App::compute_geo`].
+//! All pointer gestures are read in this one frame loop; the window rect always
+//! equals the panel rect, positioned with synchronous `SetWindowPos`. The
+//! default position is centred above the taskbar (see [`App::compute_geo`]);
+//! dragging the header stores a custom position in `box_ui.txt`.
 
 use crate::desk_place::Placer;
 use crate::file_icon::IconCache;
 use crate::model::{Cmd, Dialog, Model, Tab};
-use crate::{shell_io, tile, ui, view, win};
+use crate::{shell_io, ui, view, win};
 use dcx_organizer::ViewMode;
 use egui::{Color32, Pos2, Rect, TextureHandle, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +30,6 @@ pub const WIN_TITLE: &str = "桌面收纳盒";
 /// click: with no ring the window rect *is* the panel.
 pub(crate) const SHADOW: f32 = 0.0;
 const GAP: f32 = 8.0;
-const HOVER_OPEN: Duration = Duration::from_millis(110);
 const HOVER_CLOSE: Duration = Duration::from_millis(320);
 /// Movement before a press on the header turns into a window move. At 4 pt a
 /// click with a little hand shake dragged the panel a few points and detached
@@ -81,25 +72,28 @@ pub fn spawn() -> Option<std::thread::JoinHandle<()>> {
     }))
 }
 
-/// Visible dock height in DIPs, as the engine applies it to the taskbar's XAML
-/// root. Missing settings fall back to the same default the engine uses.
-fn dock_height() -> f32 {
-    dcx_settings::Settings::load().effective_height() as f32
-}
-
 fn native_options() -> eframe::NativeOptions {
-    let scale = win::scale_for(0, win::slot_dpi_cached());
+    let scale = win::scale_for(0);
     let screen = win::work_area(scale);
+    let w = 420.0f32;
+    let h = 600.0f32;
+    // Park the initial window where the panel will open above the taskbar.
+    // Before the first frame turns it into a minimized taskbar button the
+    // window is fully transparent, so nothing is visible at this position.
+    let x = (screen.center().x - w / 2.0).clamp(4.0, (screen.right() - w - 4.0).max(4.0));
+    let y = (screen.bottom() - 48.0 - GAP - h).max(4.0);
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([view::BTN_W + 8.0, view::BTN_H + 8.0])
-            .with_position([screen.right() - 320.0, screen.bottom() - 72.0])
+            .with_inner_size([w, h])
+            .with_position([x, y])
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(true)
-            .with_taskbar(false)
+            // A normal taskbar application window: the shell owns the icon
+            // and its position among the other running apps.
+            .with_taskbar(true)
             .with_always_on_top()
-            .with_min_inner_size([view::BTN_W, view::BTN_H])
+            .with_min_inner_size([MIN_PANEL_W, MIN_PANEL_H])
             .with_icon(ui::app_icon()),
         event_loop_builder: Some(Box::new(|b| {
             b.with_any_thread(true);
@@ -110,12 +104,8 @@ fn native_options() -> eframe::NativeOptions {
 
 #[derive(Clone, Copy, Debug)]
 struct Geo {
-    tile: Rect,
     panel: Rect,
     header: Rect,
-    /// Auto-hide has the bar parked off-screen; the tile keeps a valid
-    /// position (off-screen with the bar) but must not be shown at it.
-    bar_parked: bool,
 }
 
 struct PanelDrag {
@@ -164,25 +154,20 @@ struct ViewOutputs {
 pub struct App {
     ctx: egui::Context,
     win: win::Window,
-    tile: tile::Tile,
     model: Model,
     icons: IconCache,
     placer: Placer,
     scale: f32,
-    /// Visible dock height in DIPs, as applied to the XAML root. The shell
-    /// window stays 48 DIP, so this — not `Shell_TrayWnd` — is the height the
-    /// drawer button and its hover plate must fit.
-    dock_h: f32,
-
-    slot: Option<win::Slot>,
-    app_right: Option<f32>,
-    app_probe_at: Instant,
+    /// Last observed OS minimize state and when the panel went closed. They
+    /// distinguish a real taskbar-button click (restore after being minimized
+    /// for a moment) from winit briefly showing the window during start-up.
+    last_iconic: Option<bool>,
+    closed_at: Option<Instant>,
 
     geo: Option<Geo>,
     open: bool,
     pinned: bool,
     shown: bool,
-    hover_since: Option<Instant>,
     leave_since: Option<Instant>,
     lbtn_prev: bool,
     esc_prev: bool,
@@ -198,8 +183,6 @@ pub struct App {
     row_drag: Option<RowDrag>,
     ghost: Option<Arc<Mutex<Ghost>>>,
 
-    anchor_x: Option<f32>,
-    bar_sig: [i32; 4],
 
     tab_rects: Vec<(Tab, Rect)>,
     drop_tab: Option<String>,
@@ -213,7 +196,6 @@ pub struct App {
     search_focused: bool,
 
     last_house: Instant,
-    heartbeat_at: Instant,
     state_at: Instant,
     /// What DWM backdrop is currently applied to the panel window.
     backdrop_on: Option<bool>,
@@ -239,32 +221,35 @@ impl App {
             (Some(x), Some(y)) => Some(Pos2::new(*x, *y)),
             _ => None,
         };
-        // Launched by the global hotkey: the host touches the marker *before*
-        // this process finishes starting, so a stale-looking stamp is really
-        // the show request for this very launch.
-        let launched_by_hotkey = win::show_marker_time()
-            .map(|t| t >= win::process_started())
+        // Launched by the global hotkey: the host spawns this process and
+        // touches `box_show` right after, so the write can land either just
+        // before or just after `mark_process_start()`. Treat a marker written
+        // within the last two seconds as the request for this launch (the same
+        // freshness rule dcx-snip uses), independent of which side of the
+        // process-start timestamp it fell on. Read the marker **once** so the
+        // freshness check and the baseline stamp cannot straddle the host's
+        // write (which would record the new value as "already seen").
+        let marker_time = win::show_marker_time();
+        let marker_stamp = marker_time
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let launched_by_hotkey = marker_time
+            .map(|t| t + Duration::from_secs(2) >= win::process_started())
             .unwrap_or(false);
-        // The taskbar button lives in its own window; hand it the egui context
-        // so a click can wake this loop instead of waiting for the idle tick.
-        tile::bind_ctx(ctx);
         App {
             ctx: ctx.clone(),
             win: win::Window::new(),
-            tile: tile::Tile::new(),
             model,
             icons: IconCache::new(),
             placer: Placer::spawn(),
             scale: 1.0,
-            dock_h: dock_height(),
-            slot: None,
-            app_right: None,
-            app_probe_at: Instant::now() - Duration::from_secs(10),
+            last_iconic: None,
+            closed_at: None,
             geo: None,
             open: false,
             pinned: false,
             shown: true,
-            hover_since: None,
             leave_since: None,
             lbtn_prev: false,
             esc_prev: false,
@@ -278,8 +263,6 @@ impl App {
             last_header_click: None,
             row_drag: None,
             ghost: None,
-            anchor_x: None,
-            bar_sig: [0; 4],
             tab_rects: Vec::new(),
             drop_tab: None,
             folder_rects: Vec::new(),
@@ -289,16 +272,11 @@ impl App {
             scrollbar_rect: None,
             search_focused: false,
             last_house: Instant::now(),
-            heartbeat_at: Instant::now(),
             state_at: Instant::now(),
             backdrop_on: None,
             last_state: None,
             lbtn_dbg: false,
-            show_stamp: if launched_by_hotkey {
-                0
-            } else {
-                win::show_marker_stamp()
-            },
+            show_stamp: if launched_by_hotkey { 0 } else { marker_stamp },
             marker_seen: false,
         }
     }
@@ -327,83 +305,20 @@ impl App {
 
     // -- geometry -----------------------------------------------------------
 
-    /// Resolve the tile anchor: **right after the last program icon**, inside
-    /// the band the engine reserves.
-    ///
-    /// There is one rule, not three modes. `TileMode` / `tile_offset` /
-    /// `tile_fixed_x` are still carried in `organizer.toml` because
-    /// `persist_prefs` round-trips them, but nothing here reads them and the
-    /// settings centre has no control for them — the reservation model and a
-    /// user-locked x cannot coexist, since the slot moves with the app row.
-    ///
-    /// Both ends of the reserved band drift with the number of app buttons:
-    /// `slot.left` (last icon's right edge) obviously so, and `slot.limit`
-    /// (the tray edge) because the pill is right-aligned against the tray.
-    /// Anchoring on `limit` therefore never fixed the drift the old `Tray`
-    /// mode complained about; it only moved it. The button's own z-order is
-    /// re-asserted separately by the z-order guard in [`crate::tile`].
+    /// Resolve the panel rectangle. The default sits centred above the
+    /// taskbar; a dragged position is remembered in `box_ui.txt`. The box no
+    /// longer measures or reserves a taskbar slot: its icon belongs to the
+    /// shell like every other application's.
     fn compute_geo(&mut self) -> Option<Geo> {
         let scale = self.scale;
-        let tb = win::taskbar(scale)?;
         let screen = win::work_area(scale);
-        // Follow the visible dock, not the fixed 48 DIP shell window: the
-        // engine applies `taskbar_height` to the XAML row. `min` also keeps the
-        // button inside the task list if a shell build reports a shorter row
-        // than the setting. A fixed 42/40 pt button kept its size when the
-        // taskbar was shrunk, so its hover/selected plate spilled above and
-        // below the dock.
-        let row_h = if tb.row_h_px > 0 {
-            tb.row_h_px as f32 / scale
-        } else {
-            self.dock_h
+        let tb = win::taskbar(scale);
+        // Auto-hide parks the shell window off-screen; use the usual 48 DIP
+        // taskbar band when deriving the default position in that state.
+        let (anchor_x, anchor_y) = match tb {
+            Some(t) if !t.parked && t.rect.top() > 0.0 => (t.rect.center().x, t.rect.top()),
+            _ => (screen.center().x, screen.bottom() - 48.0),
         };
-        let btn_h = self.dock_h.min(row_h).clamp(28.0, 60.0);
-        let btn_w = view::BTN_W.min(btn_h + 2.0);
-
-        let limit = self
-            .slot
-            .map(|s| s.limit / scale)
-            .filter(|v| *v > tb.rect.left() + 40.0)
-            .unwrap_or(tb.tray_left);
-        // One rule, no modes: sit **right after the last program icon**. The
-        // engine reserves a 52 DIP band at the end of the app row, so `left` is
-        // the last icon's right edge and the tile belongs at `left + 4` — 4 DIP
-        // of air on both sides of the plate. `limit` (the pill's right edge) is
-        // only a safety clamp for the case where the reservation could not be
-        // written. The old `Tray` mode anchored on `limit`, which is derived from
-        // the icon row anyway and therefore drifted with every program that
-        // opened — the exact complaint it was meant to fix.
-        let anchor = match self.slot {
-            Some(s) if s.right > 0.0 => (s.right / scale + 4.0)
-                .min(limit - btn_w - 2.0)
-                .max(tb.rect.left() + 4.0),
-            _ => (limit - btn_w - 4.0).max(tb.rect.left() + 4.0),
-        };
-        if self
-            .anchor_x
-            .map(|prev| (prev - anchor).abs() > 0.5)
-            .unwrap_or(false)
-        {
-            win::trace(&format!(
-                "anchor -> {anchor:.1} (limit={limit:.1} slot={:?} scale={scale})",
-                self.slot.map(|s| (s.right, s.limit, s.dpi))
-            ));
-        }
-        self.anchor_x = Some(anchor);
-
-        let sig = [
-            (tb.rect.left() * scale).round() as i32,
-            (tb.rect.top() * scale).round() as i32,
-            (tb.rect.right() * scale).round() as i32,
-            (tb.rect.bottom() * scale).round() as i32,
-        ];
-        self.bar_sig = sig;
-
-        let tile = Rect::from_min_size(
-            Pos2::new(anchor, tb.rect.center().y - btn_h / 2.0),
-            Vec2::new(btn_w, btn_h),
-        );
-
         let panel_w = (self.model.cfg.panel_width as f32)
             .clamp(MIN_PANEL_W, MAX_PANEL_W.min(screen.width() - 16.0));
         let panel_h = (self.model.cfg.panel_height as f32)
@@ -417,20 +332,17 @@ impl App {
                 Vec2::new(panel_w, panel_h),
             ),
             None => {
-                // While the panel is open, keep the rectangle it opened with.
-                // The engine re-measures the taskbar band for about a second
-                // after the box starts, and a follow position that tracked that
-                // moved the whole window under the cursor — read as "the window
-                // jumps when I click". Closing releases it, so the next open
-                // lands on the current anchor.
+                // While the panel is open, keep the rectangle it opened with
+                // so a taskbar-height / monitor change cannot move the window
+                // under the cursor.
                 if self.open {
                     if let Some(prev) = self.geo {
                         prev.panel
                     } else {
-                        follow_panel(tile, panel_w, panel_h, screen)
+                        follow_panel(anchor_x, anchor_y, panel_w, panel_h, screen)
                     }
                 } else {
-                    follow_panel(tile, panel_w, panel_h, screen)
+                    follow_panel(anchor_x, anchor_y, panel_w, panel_h, screen)
                 }
             }
         };
@@ -441,22 +353,13 @@ impl App {
                 panel.top() + view::HEADER_H,
             ),
         );
-        Some(Geo {
-            tile,
-            panel,
-            header,
-            bar_parked: tb.parked,
-        })
+        Some(Geo { panel, header })
     }
 
     // -- timers -------------------------------------------------------------
 
     fn tick(&mut self) {
         let now = Instant::now();
-        if self.heartbeat_at.elapsed() >= Duration::from_secs(1) {
-            self.heartbeat_at = now;
-            win::heartbeat();
-        }
         if let Some(t) = self.model.alpha_dirty {
             if t.elapsed() >= Duration::from_millis(300) {
                 self.model.alpha_dirty = None;
@@ -466,14 +369,7 @@ impl App {
         if self.last_house.elapsed() >= Duration::from_secs(1) {
             self.last_house = now;
             self.model.check_config();
-            // Same cadence as the engine's own settings poll: the tile follows
-            // a taskbar-height change within about a second.
-            self.dock_h = dock_height();
             self.win.housekeeping();
-            // The bar's own rectangle cannot tell "visible" from "auto-hidden
-            // but out", so the shell is asked once a second and the slide
-            // watcher is armed only while auto-hide really is on.
-            tile::set_auto_hide(self.model.cfg.enabled && win::taskbar_auto_hide());
             if self.open && self.model.last_refresh.elapsed() >= Duration::from_millis(1200) {
                 self.model.refresh();
             }
@@ -481,22 +377,9 @@ impl App {
         if self.state_at.elapsed() >= Duration::from_secs(1) {
             self.state_at = now;
             if let Some(g) = self.geo {
-                // Publish the *clamped* on-screen origin rather than the raw
-                // drag position: a drag can end outside the work area, and
-                // restoring that raw value on the next launch would pin the
-                // panel somewhere the user never saw it.
                 let panel = self.panel_pos.map(|_| g.panel.min);
-                win::write_ui_state(panel, g.tile.min, self.scale);
+                win::write_ui_state(panel);
             }
-        }
-        // Published by the slot watcher (timer rate): the row's end has to
-        // reach the frame that the watcher just woke, not the next 400 ms poll.
-        if let Some(s) = win::latest_slot() {
-            self.slot = Some(s);
-        }
-        if self.slot.is_none() && self.app_probe_at.elapsed() >= Duration::from_millis(1500) {
-            self.app_probe_at = now;
-            self.app_right = app_area_right(self.scale);
         }
     }
 
@@ -540,9 +423,9 @@ impl App {
 
     fn open_panel(&mut self, pinned: bool) {
         win::trace(&format!("open_panel pinned={pinned} already={}", self.open));
+        win::restore(self.win.hwnd);
         if !self.open {
             self.open = true;
-            self.hover_since = None;
             // Files saved while the panel was closed were not scanned (and
             // therefore not absorbed). Capture them, then land on 「最近」 so
             // the just-saved file is the first thing in view.
@@ -566,13 +449,13 @@ impl App {
         self.model.popup = None;
         self.model.dialog = None;
         self.leave_since = None;
+        // Closed = minimized to the taskbar, so the icon stays in its normal
+        // taskbar position like any other running application.
+        win::minimize(self.win.hwnd);
     }
 
     fn pump_pointer(&mut self, geo: Geo) {
         let cur = self.cursor();
-        // The button is its own window; its hover state comes from its own
-        // WM_MOUSEMOVE / WM_MOUSELEAVE, not from a global cursor guess.
-        let over_tile = tile::hovered();
         let over_panel = cur.map(|c| geo.panel.contains(c)).unwrap_or(false);
         let pressed = win::key_down(win::VK_LBUTTON);
         // Global Escape: the light-dismiss flyout may not own keyboard focus
@@ -586,8 +469,7 @@ impl App {
         self.lbtn_prev = pressed;
 
         if clicked {
-            self.press_over_ui = over_tile
-                || over_panel
+            self.press_over_ui = over_panel
                 || self
                     .popup_rect
                     .map(|r| cur.map(|c| r.contains(c)).unwrap_or(false))
@@ -677,7 +559,8 @@ impl App {
                 if self.resize_drag.take().is_some() {
                     self.model.persist_prefs();
                 }
-                // Double-click the header returns the panel above the tile.
+                // Double-click the header returns the panel to its default
+                // spot centred above the taskbar.
                 if let Some(start) = self.panel_press.take() {
                     let moved = cur
                         .map(|c| (c - start).length() < DRAG_THRESHOLD)
@@ -694,7 +577,7 @@ impl App {
                             // Drop the freeze so the next frame recomputes the
                             // follow position instead of keeping the old one.
                             self.geo = None;
-                            self.model.toast("已回到任务栏按钮上方");
+                            self.model.toast("已回到任务栏上方居中");
                         } else {
                             self.last_header_click = Some(now);
                         }
@@ -721,15 +604,6 @@ impl App {
 
         // -- open / dismiss --------------------------------------------------
         if !self.open {
-            if over_tile {
-                let since = *self.hover_since.get_or_insert_with(Instant::now);
-                let hover_opens = self.model.cfg.open_mode == dcx_organizer::OpenMode::Hover;
-                if hover_opens && since.elapsed() >= HOVER_OPEN {
-                    self.open_panel(false);
-                }
-            } else {
-                self.hover_since = None;
-            }
             return;
         }
         if esc_edge {
@@ -744,20 +618,16 @@ impl App {
             self.close_panel();
             return;
         }
-        // `!over_tile`: a click that opened the panel is also a release outside
-        // it. Without this the same gesture would dismiss what it just opened.
         if released
             && self.model.cfg.close_on_outside
             && !self.press_over_ui
             && !self.press_was_gesture
-            && !over_tile
             && self.model.dialog.is_none()
         {
             self.close_panel();
             return;
         }
         let inside = over_panel
-            || over_tile
             || self.row_drag.is_some()
             || self.model.tab_drag.is_some()
             || self.panel_drag.is_some()
@@ -1203,20 +1073,6 @@ impl App {
                 }
             }
             Cmd::SavePrefs => self.model.persist_prefs(),
-            // -- taskbar tile position -------------------------------------
-            Cmd::TileMenu => {
-                let items = self.model.tile_menu_items();
-                // draw_popup clamps `at` inside the panel; passing its bottom
-                // puts the menu near the button instead of up in the header.
-                let at = self
-                    .geo
-                    .map(|g| g.panel.max - self.origin.to_vec2())
-                    .unwrap_or(Pos2::ZERO);
-                self.open_panel(true);
-                self.model
-                    .open_popup(at, Some("收纳盒".into()), items, 226.0);
-                self.ctx.request_repaint();
-            }
         }
     }
 
@@ -1377,18 +1233,6 @@ impl App {
         }
     }
 
-    fn hide_window(&mut self) {
-        // Same rule as the normal close path: move, never resize, so the next
-        // open does not have to rebuild the surface.
-        let size = self
-            .geo
-            .map(|g| win::snap(g.panel.expand(SHADOW), self.scale).size())
-            .unwrap_or(Vec2::splat(1.0));
-        let off = Rect::from_min_size(Pos2::new(-32000.0, -32000.0), size);
-        self.win.place(off, self.scale, false);
-        self.win.clear_region();
-        self.win.disable_hit();
-    }
 }
 
 /// The collection model never hides Explorer's icons. An older build may have
@@ -1423,27 +1267,14 @@ impl eframe::App for App {
         // Taskbar-style acrylic: DWM paints it behind our transparent surface,
         // so the painted panel background has to stay translucent (see
         // `view::draw_panel`). Re-checked every frame — the switch can be
-        // flipped from the 「更多」 menu, and `DwmSetWindowAttribute` is only
-        // called when the value really changes.
-        // No DWM system backdrop: its rectangle cannot be clipped by a window
-        // region or by DWM rounding on this borderless window, so the four
-        // corners always showed a translucent wedge and it covered the desktop
-        // instead of letting it through. The panel is a plain per-pixel-alpha
-        // surface now, mixed with the desktop by `acrylic_alpha`.
+        // flipped from the 「更多」 menu.
         self.apply_backdrop();
-        self.scale = win::scale_for(
-            self.win.hwnd,
-            self.slot.and_then(|s| s.dpi).or_else(win::slot_dpi_cached),
-        );
+        self.scale = win::scale_for(self.win.hwnd);
         // Every Rect in this crate is a **Win32 logical pixel**: physical
-        // pixels from GetWindowRect / box_slot.txt divided by `scale`.
-        // `place()` puts the window at `rect * scale` device pixels, so the
-        // client area is `rect.size() * scale` pixels wide. egui must therefore
-        // use the very same DPI scale for one point, otherwise the CentralPanel
-        // is painted in device pixels while the layout is in points: the panel
-        // renders at 80 % of its size and the tile lands ~190 px above the
-        // taskbar on a 125 % display (hit tests and painting disagree, which
-        // also makes dragging look broken).
+        // pixels from GetWindowRect divided by `scale`. `place()` puts the
+        // window at `rect * scale` device pixels, so the client area is
+        // `rect.size() * scale` pixels wide. egui must therefore use the very
+        // same DPI scale for one point.
         if (ctx.pixels_per_point() - self.scale).abs() > 0.001 {
             ctx.set_pixels_per_point(self.scale);
         }
@@ -1468,60 +1299,67 @@ impl eframe::App for App {
             ));
         }
 
-        let geo = match self.compute_geo() {
-            Some(g) if self.model.cfg.enabled => g,
-            _ => {
-                if !self.model.cfg.enabled {
-                    win::touch_no_reserve(true);
-                }
-                // No taskbar window at all (Explorer restarting) or the box is
-                // switched off. An open panel keeps the rectangle it had
-                // instead of closing under the cursor.
-                if self.open && self.model.cfg.enabled {
-                    if let Some(last) = self.geo {
-                        self.tile.sync(last.tile, self.scale, self.open, false);
-                        last
-                    } else {
-                        self.shown = false;
-                        self.tile.hide();
-                        self.hide_window();
-                        ctx.request_repaint_after(Duration::from_millis(400));
-                        return;
-                    }
-                } else {
-                    self.shown = false;
-                    self.tile.hide();
-                    self.hide_window();
-                    ctx.request_repaint_after(Duration::from_millis(400));
-                    return;
-                }
-            }
-        };
-        win::touch_no_reserve(false);
-        self.shown = true;
-
-        // Content that owns the screen. The button is topmost and its guard
-        // re-raises it whenever another process covers its pixels, so it would
-        // float above a full-screen app; during a snip it is worse than that —
-        // the frozen frame already shows the button, and the anchor may have
-        // moved since the freeze, so the live copy lands next to the frozen one
-        // ("the icon sticks out and is misaligned"). Hide instead, the way the
-        // shell hides its own bars. A raw foreground window only displaces the
-        // button while the panel is closed: an open panel is what the user is
-        // working in.
-        let away = win::snip_overlay_open() || win::shell_busy();
-        let covered = !self.open && win::foreground_covers_bar(self.win.hwnd);
-
-        // Auto-hide has the bar parked off-screen: the button goes with it.
-        // Nothing else can happen until the bar slides back, and the bar
-        // watcher wakes this loop the moment it starts to move, so idle at the
-        // old slow tick instead of running a full frame twice a second.
-        if geo.bar_parked && !self.open {
+        if !self.model.cfg.enabled {
+            self.open = false;
             self.shown = false;
-            self.tile.sync(geo.tile, self.scale, false, false);
-            self.hide_window();
+            win::hide(self.win.hwnd);
             ctx.request_repaint_after(Duration::from_millis(400));
             return;
+        }
+        let geo = match self.compute_geo() {
+            Some(g) => g,
+            None => {
+                ctx.request_repaint_after(Duration::from_millis(400));
+                return;
+            }
+        };
+        self.shown = true;
+
+        // Content that owns the screen: the capture overlay (its frozen frame
+        // already shows the panel) or a full-screen app. The panel is parked
+        // off-screen while that lasts; `open` itself is untouched.
+        let away = win::snip_overlay_open() || win::shell_busy();
+
+        // Closed = minimized to the taskbar. The shell then shows the box's
+        // icon like any other running application's, in its normal position.
+        // Clicking the taskbar button toggles minimize/restore by itself; mirror
+        // those transitions into `open`, while `open_panel` / `close_panel`
+        // keep the OS state in step for hotkey and UI closes. `away` pauses
+        // the sync because the panel is parked off-screen, not minimized.
+        if !away {
+            let iconic = win::is_minimized(self.win.hwnd);
+            if self.open {
+                if iconic {
+                    if self.last_iconic == Some(false) {
+                        // The user clicked the active button of the taskbar:
+                        // the shell minimized us, which closes the panel.
+                        self.close_panel();
+                    } else {
+                        // Open desired, still iconic: make sure we are restored.
+                        win::restore(self.win.hwnd);
+                    }
+                }
+                self.closed_at = None;
+            } else {
+                if !iconic {
+                    let paused = self
+                        .closed_at
+                        .map(|t| t.elapsed() >= Duration::from_millis(250))
+                        .unwrap_or(false);
+                    if self.last_iconic == Some(true) && paused {
+                        // Restored from the taskbar icon: open the panel.
+                        self.open_panel(true);
+                    } else {
+                        // Start-up / a stray show: stay closed = minimized so
+                        // the taskbar button exists without opening the panel.
+                        win::minimize(self.win.hwnd);
+                    }
+                }
+                if !self.open && self.closed_at.is_none() && win::is_minimized(self.win.hwnd) {
+                    self.closed_at = Some(Instant::now());
+                }
+            }
+            self.last_iconic = Some(win::is_minimized(self.win.hwnd));
         }
 
         let popup_open = self.model.popup.is_some();
@@ -1529,66 +1367,29 @@ impl eframe::App for App {
         self.handle_keyboard(ctx);
         self.handle_drops(ctx);
 
-        // The taskbar button is its own window now: position it from the
-        // measured slot and let it own its clicks. It is never part of the
-        // panel window, so dragging the panel cannot move or blink it.
-        self.tile.sync(
-            geo.tile,
-            self.scale,
-            self.open,
-            self.shown && self.model.cfg.enabled && !geo.bar_parked && !away && !covered,
-        );
-        if tile::take_click() {
-            if self.open {
-                self.close_panel();
-            } else {
-                self.open_panel(true);
-            }
-            win::trace("tile click");
-        }
-        if tile::take_secondary() {
-            self.exec(Cmd::TileMenu, ctx);
-        }
-
-        // The panel window is **only** the panel (plus its 6 pt shadow ring).
-        // While a drag is in flight the size is frozen and the window merely
-        // translates — resizing a per-pixel-alpha surface every frame is what
-        // made the drag flash.
-        // While a capture overlay or a full-screen app is up the panel window
-        // is parked too: it is topmost as well and would sit above the frozen
-        // frame / the app. `open` itself is untouched, so it comes back.
-        let open = self.open && self.shown && self.model.cfg.enabled && !away;
+        // The panel window is **only** the panel: no tile, no union with the
+        // taskbar. While a drag is in flight the size is frozen and the window
+        // merely translates — resizing a per-pixel-alpha surface every frame
+        // is what made the drag flash.
+        let visible_panel = self.open && self.shown && self.model.cfg.enabled && !away;
         let on_screen = win::snap(geo.panel.expand(SHADOW), self.scale);
-        // Park the window at the **panel's own size**, not 1x1. Opening is then
-        // a pure move: resizing a per-pixel-alpha surface on the same frame it
-        // is drawn shows an empty frame first, which is the flash seen when the
-        // drawer button is clicked.
-        let off = Rect::from_min_size(Pos2::new(-32000.0, -32000.0), on_screen.size());
-        let target = if open { on_screen } else { off };
-        let move_only = self.panel_drag.is_some();
-        self.win.place(target, self.scale, move_only);
-        self.origin = self.win.origin(self.scale).unwrap_or(target.min);
-        // `place` never touches the z-order; anything else topmost (the shell's
-        // bar, a tray flyout, a third-party desktop overlay) can be raised above
-        // the panel, which then stays buried. Put it back the frame after.
-        self.win.ensure_raised();
+        if visible_panel {
+            let move_only = self.panel_drag.is_some();
+            self.win.place(on_screen, self.scale, move_only);
+            self.origin = self.win.origin(self.scale).unwrap_or(on_screen.min);
+            // `place` never touches the z-order; anything else topmost (the
+            // shell's bar, a tray flyout) can be raised above the panel.
+            self.win.ensure_raised();
+        } else if self.open && away {
+            let off = Rect::from_min_size(Pos2::new(-32000.0, -32000.0), on_screen.size());
+            self.win.place(off, self.scale, false);
+            self.origin = off.min;
+        } else {
+            self.origin = geo.panel.min;
+        }
 
-        // Shape = the panel's rounded rectangle. Outside it the window does not
-        // exist, so desktop / taskbar / settings clicks are never intercepted.
-        // Skipped while resizing: the shape would be rebuilt every frame, which
-        // is another source of flicker. It is restored on release.
-        // Shape = the panel's rounded rectangle. Only needed while the window is
-        // bigger than the panel (shadow ring). With no ring the window *is* the
-        // panel, so the region would only shave the four corner triangles — and
-        // a window region on a DWM-composited transparent window is what left a
-        // stale strip at the top when the window was clicked.
         let origin = self.origin;
         let local = |r: Rect| r.translate(-origin.to_vec2());
-        // No window region: with no backdrop there is nothing to clip, and a
-        // region on this composited window was what left a stale strip behind.
-        if open && self.resize_drag.is_some() {
-            self.win.clear_region();
-        }
         self.geo = Some(geo);
         self.update_drop_targets();
 
@@ -1596,10 +1397,8 @@ impl eframe::App for App {
         let ctx2 = ctx.clone();
         let cursor = self.cursor().map(|c| c - self.origin.to_vec2());
         let drag_in = self.model.drag_in;
-        let enabled = self.model.cfg.enabled;
         let dialog_open = self.model.dialog.is_some();
         let open = self.open;
-        let shown = self.shown;
         let pinned = self.pinned;
         let drop_tab = self.drop_tab.clone();
         let drop_folder = self.drop_folder.clone();
@@ -1628,7 +1427,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                if open && shown && enabled {
+                if visible_panel {
                     view::draw_panel(&mut d, ui);
                 }
             });
@@ -1654,8 +1453,6 @@ impl eframe::App for App {
         if let Some((path, from)) = out.row_drag_start {
             self.start_row_drag(path, from);
         }
-        // The tile is a *window* click, delivered by egui: a quick tap must not
-        // depend on a polling frame happening to fall inside the press.
 
         let cmds = self.model.take_cmds();
         for cmd in cmds {
@@ -1672,16 +1469,10 @@ impl eframe::App for App {
             );
         }
 
-        let cur = self.cursor();
-        let near = cur
-            .map(|c| geo.tile.expand(24.0).contains(c))
-            .unwrap_or(false);
         let wait = if self.open || self.row_drag.is_some() {
             16
-        } else if near {
-            45
         } else {
-            200
+            120
         };
         ctx.request_repaint_after(Duration::from_millis(wait));
     }
@@ -1720,7 +1511,7 @@ fn ghost_frame(ctx: &egui::Context, ghost: &Arc<Mutex<Ghost>>, s: view::Skin) {
     let Some(cur_px) = win::cursor_px() else {
         return;
     };
-    let scale = win::scale_for(0, win::slot_dpi_cached());
+    let scale = win::scale_for(0);
     let cur = Pos2::new(cur_px.x / scale, cur_px.y / scale);
     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(
         cur.x - GHOST_W * 0.5,
@@ -1743,36 +1534,15 @@ fn ghost_frame(ctx: &egui::Context, ghost: &Arc<Mutex<Ghost>>, s: view::Skin) {
     ctx.request_repaint_after(Duration::from_millis(16));
 }
 
-/// Win32 estimate of the app-icon row's right edge. A **fallback only**: on
-/// Win11 `ReBarWindow32` keeps a stale width.
-fn app_area_right(scale: f32) -> Option<f32> {
-    unsafe {
-        let bar_cls = dcx_win32::wide("Shell_TrayWnd");
-        let bar = dcx_win32::FindWindowW(bar_cls.as_ptr(), core::ptr::null());
-        if bar == 0 {
-            return None;
-        }
-        let cls = dcx_win32::wide("ReBarWindow32");
-        let rebar = dcx_win32::FindWindowExW(bar, 0, cls.as_ptr(), core::ptr::null());
-        if rebar == 0 {
-            return None;
-        }
-        let mut rc = dcx_win32::RECT::default();
-        if dcx_win32::GetWindowRect(rebar, &mut rc) == 0 || rc.width() <= 0 {
-            return None;
-        }
-        Some(rc.right as f32 / scale)
-    }
-}
-
 /// New panel rectangle for a drag of one edge or corner.
 ///
 /// All four sides are live: the west/north edges move the origin *and* the
 /// size, which is why this returns a full rect instead of a `Vec2`.
-/// Default panel rectangle: centred over the tile and sitting just above it.
-fn follow_panel(tile: Rect, w: f32, h: f32, screen: Rect) -> Rect {
-    let px = (tile.center().x - w / 2.0).clamp(4.0, (screen.right() - w - 4.0).max(4.0));
-    let py = (tile.top() - GAP - h).max(4.0);
+/// Default panel rectangle: centred on `anchor_x`, sitting just above
+/// `anchor_y` (the taskbar's top edge).
+fn follow_panel(anchor_x: f32, anchor_y: f32, w: f32, h: f32, screen: Rect) -> Rect {
+    let px = (anchor_x - w / 2.0).clamp(4.0, (screen.right() - w - 4.0).max(4.0));
+    let py = (anchor_y - GAP - h).max(4.0);
     Rect::from_min_size(Pos2::new(px, py), Vec2::new(w, h))
 }
 

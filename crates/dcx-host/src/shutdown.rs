@@ -86,7 +86,28 @@ fn restore() -> Result<(), String> {
     if !dcx_win32::platform::taskbar_style_supported() {
         return Ok(());
     }
+    restart_shell()
+}
 
+/// Restart Explorer without exiting the process that owns the settings window.
+///
+/// Used when the user switches the dock (taskbar style) off: the old Explorer
+/// unloads `dcx_engine.dll`, the fresh one comes up with the system taskbar,
+/// and the host keeps running so the standalone apps and their hotkeys stay
+/// available. The settings window persists `taskbar_enabled = false` **before**
+/// calling this, so the host's injector watchdog skips the fresh shell.
+pub fn restart_shell_keep_host() -> Result<(), String> {
+    if !dcx_win32::platform::taskbar_style_supported() {
+        return Ok(());
+    }
+    restart_shell()?;
+    // Unlike the quit path this process stays alive; let a later re-enable
+    // inject into the fresh Explorer.
+    crate::injector::resume();
+    Ok(())
+}
+
+fn restart_shell() -> Result<(), String> {
     // 1. Stop re-injection before the shell goes away. The watchdog polls every
     //    5 s and would otherwise put the engine straight back into the fresh
     //    Explorer while this process is still alive, which makes the restart
@@ -110,14 +131,14 @@ fn restore() -> Result<(), String> {
     //    off the desktop stays black, so start it ourselves rather than leave
     //    the user with no taskbar at all.
     if !wait_for_shell(true, SHELL_TIMEOUT) {
-        Command::new("explorer.exe")
+        if let Err(e) = Command::new("explorer.exe")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| {
-                crate::injector::resume();
-                format!("启动资源管理器失败：{e}")
-            })?;
+        {
+            crate::injector::resume();
+            return Err(format!("启动资源管理器失败：{e}"));
+        }
         if !wait_for_shell(true, SHELL_TIMEOUT) {
             crate::injector::resume();
             return Err(
@@ -125,9 +146,8 @@ fn restore() -> Result<(), String> {
             );
         }
     }
-
-    // 4. Explorer rebuilt the taskbar and the work area from its own defaults,
-    //    and the engine went away with the old process. Let the caller exit.
+    // Left paused on success: the quit path is about to exit (so the watchdog
+    // must not inject again), and `restart_shell_keep_host` resumes explicitly.
     Ok(())
 }
 

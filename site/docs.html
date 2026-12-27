@@ -345,7 +345,7 @@
       <!-- 06 信息岛 -->
       <section class="doc-section" id="island">
         <h2><span class="num">06</span>桌面信息岛<a class="anchor" href="#island" aria-label="链接到本节">#</a></h2>
-        <p>独立进程 <code class="code-inline">dcx-island.exe</code>，默认关闭。在「设置 → 桌面信息岛」打开主开关后，屏幕顶部居中显示常驻胶囊；它不占任务栏槽位，也不依赖引擎的槽位预留协议。</p>
+        <p>独立进程 <code class="code-inline">dcx-island.exe</code>，默认关闭。在「设置 → 桌面信息岛」打开主开关后，屏幕顶部居中显示常驻胶囊；它不占任务栏槽位，也不依赖 Dock（任务栏样式）是否启用。</p>
 
         <h3>胶囊与面板是同一张卡</h3>
         <ul>
@@ -517,11 +517,8 @@ ui_theme = <span class="s">"Light"</span>          <span class="c"># 只影响�
         </div>
 
         <h3>升级引擎</h3>
-        <p><code>dcx_engine.dll</code> 被 Explorer 映射时不能直接覆盖。请用发布包内的 <code class="code-inline">update-engine.bat</code>：它先移动旧文件再复制新文件。替换后可以确认产物确实带槽位协议：</p>
-        <div class="code" data-lang="Git Bash">
-<pre>grep -a "box_slot.txt" "D:/dcx-dist/dcx_engine.dll"</pre>
-        </div>
-        <p>然后重算 <code class="code-inline">SHA256SUMS.txt</code>。注意该文件要用 LF 行尾，写成 CRLF 会让 <code class="code-inline">sha256sum -c</code> 把 <code>\r</code> 当成文件名的一部分。</p>
+        <p><code>dcx_engine.dll</code> 被 Explorer 映射时不能直接覆盖。请用发布包内的 <code class="code-inline">update-engine.bat</code>：它先移动旧文件再复制新文件。替换后请重算校验和。</p>
+        <p>随后重算 <code class="code-inline">SHA256SUMS.txt</code>。注意该文件要用 LF 行尾，写成 CRLF 会让 <code class="code-inline">sha256sum -c</code> 把 <code>\r</code> 当成文件名的一部分。</p>
 
         <div class="callout danger">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>

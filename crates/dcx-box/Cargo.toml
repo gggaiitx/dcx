@@ -12,10 +12,8 @@ path = "src/main.rs"
 [dependencies]
 dcx-win32 = { path = "../dcx-win32" }
 dcx-organizer = { path = "../dcx-organizer" }
-# Read-only: the drawer button follows the taskbar height the engine applies.
-dcx-settings = { path = "../dcx-settings" }
 
-# The box owns one eframe event loop for the tile + panel viewports.
+# The box owns one eframe event loop for the panel window.
 egui = "0.29"
 eframe = "0.29"
 # System CJK font is mapped, not read: the 20 MB collection never becomes private

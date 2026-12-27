@@ -214,6 +214,14 @@ fn supported() -> bool {
     dcx_win32::platform::taskbar_style_supported()
 }
 
+/// Whether the user's dock (taskbar style) master switch is on. Read from
+/// `settings.toml` on the watchdog's own 5 s beat; the settings window writes
+/// the file first and only then restarts Explorer, so the watchdog already
+/// sees `false` while the fresh shell comes up and does not re-inject.
+fn dock_enabled() -> bool {
+    dcx_settings::Settings::load().taskbar_enabled
+}
+
 /// Spawn the background thread that keeps Explorer injected.
 ///
 /// Unsupported platforms skip the thread entirely: enumerating Explorer PIDs
@@ -234,6 +242,7 @@ pub fn spawn_watchdog() {
         // injection used to respawn `wh_injector.exe` every 5 s for the whole
         // session, filling `host.log` and spawning processes forever.
         let mut retry: HashMap<u32, (u32, Instant)> = HashMap::new();
+        let mut logged_off = false;
         loop {
             if PAUSED.load(Ordering::SeqCst) {
                 // A restore is running and the host is about to die; keep the
@@ -241,6 +250,19 @@ pub fn spawn_watchdog() {
                 thread::sleep(Duration::from_millis(250));
                 continue;
             }
+            if !dock_enabled() {
+                if !logged_off {
+                    logged_off = true;
+                    println!("[dcx-host] taskbar style switched off — not injecting");
+                }
+                // The old shell is about to be replaced by the settings window;
+                // forget the pids so a later re-enable injects the new shell.
+                injected.clear();
+                retry.clear();
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            logged_off = false;
             let pids = explorer_pids();
             for &pid in &pids {
                 if injected.contains(&pid) {
@@ -310,6 +332,9 @@ pub fn inject_now() -> Result<(), String> {
             dcx_win32::platform::display_name(),
             dcx_win32::platform::reason()
         ));
+    }
+    if !dock_enabled() {
+        return Err("任务栏样式已停用".to_string());
     }
     if is_paused() {
         return Err("正在恢复任务栏，注入已暂停".to_string());

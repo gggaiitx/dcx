@@ -131,8 +131,6 @@ pub enum Cmd {
     NewFolderApply(PathBuf, String),
     OpenSettings,
     SavePrefs,
-    /// Right-click on the taskbar tile.
-    TileMenu,
 }
 
 /// One row of a context / toolbar popup.
@@ -1301,20 +1299,6 @@ impl Model {
 
     pub fn close_popup(&mut self) {
         self.popup = None;
-    }
-
-    /// Menu shown by right-clicking the taskbar tile.
-    ///
-    /// There is deliberately **one** position rule now (right after the last
-    /// program icon, in the band the engine reserves). The old trio
-    /// 「托盘左侧 / 跟随图标 / 锁定」 all resolved to the same measured number
-    /// and only made the button look unstable, so the menu keeps the two
-    /// actions a user actually needs.
-    pub fn tile_menu_items(&self) -> Vec<PopupItem> {
-        vec![
-            PopupItem::action("打开设置…", Cmd::OpenSettings).icon(MenuIcon::Gear),
-            PopupItem::action("关于收纳盒", Cmd::AboutDialog).icon(MenuIcon::Info),
-        ]
     }
 
     /// Context menu for one row, or for the whole selection when the row is
