@@ -650,17 +650,17 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
     // Overflow flyout (hidden-icons panel): the items are bare
     // `SystemTray.NotifyIconView`s without the `#NotifyItemIcon` name, so the
     // static rule never matched and they kept their 40 DIP cells with a 40 DIP
-    // hover square and ~5 DIP corners. Match the taskbar tray tiles: a 32 DIP
-    // cell with 1 DIP inset gives a 30 x 30 DIP tile with radius 10 and 2 DIP
-    // gaps both horizontally and vertically.
+    // hover square and ~5 DIP corners. Use a 36 DIP cell with a 2 DIP inset:
+    // the hover tile is 32 x 32 DIP with radius 10 and neighbouring tiles sit
+    // 4 DIP apart, compact but not cramped.
     theme.target_styles.push(OwnedTargetStyles {
         target: "SystemTray.NotifyIconView".into(),
         styles: vec![
-            "Width=32".into(),
-            "MinWidth=32".into(),
-            "Height=32".into(),
+            "Width=36".into(),
+            "MinWidth=36".into(),
+            "Height=36".into(),
             "Margin=0".into(),
-            "Padding=1".into(),
+            "Padding=2".into(),
             "CornerRadius=10".into(),
         ],
     });
