@@ -2218,3 +2218,34 @@ html[data-theme="dark"] .callout.danger svg { color: #e2807d; }
   .code { border-color: #ccc; }
   .code pre { white-space: pre-wrap; }
 }
+
+.dl-latest {
+  margin: 14px 0 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.dl-latest strong { color: var(--ink); font-weight: 600; }
+.dl-latest a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }
+
+.error-page {
+  min-height: 68vh;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 90px 24px 110px;
+}
+.error-page .wrap { max-width: 620px; }
+.error-page .error-code {
+  margin: 0 0 14px;
+  font-family: var(--mono);
+  font-size: clamp(64px, 12vw, 118px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--accent-ink);
+  opacity: 0.9;
+}
+.error-page h1 { margin: 0 0 14px; font-size: clamp(24px, 3vw, 32px); }
+.error-page .lede { margin: 0 auto 26px; color: var(--ink-2); font-size: 15px; line-height: 1.8; }
+.error-page .hero-actions { justify-content: center; }

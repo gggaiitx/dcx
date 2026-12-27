@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>页面未找到 — DCX</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f4f7f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1011" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/assets/img/mark.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/img/icon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/assets/img/icon-256.png">
+<script>
+  (function () {
+    try {
+      var q = new URLSearchParams(location.search).get("theme");
+      var s = localStorage.getItem("dcx-theme");
+      var t = (q === "light" || q === "dark") ? q : (s === "light" || s === "dark") ? s
+        : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", t);
+      document.documentElement.style.colorScheme = t;
+    } catch (e) {
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+  })();
+</script>
+<link rel="stylesheet" href="/assets/css/site.css?v=20261227a">
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/index.html" aria-label="DCX 首页">
+      <img src="/assets/img/mark.svg" alt="" width="28" height="28">
+      <span class="brand-name">DCX</span>
+      <span class="brand-ver">v0.1.6</span>
+    </a>
+    <nav class="site-nav" aria-label="主导航">
+      <a href="/index.html#features">功能</a>
+      <a href="/docs.html">操作文档</a>
+      <a href="/api.html">接入文档</a>
+      <a href="/index.html#download">下载</a>
+    </nav>
+    <div class="header-actions">
+      <a class="icon-btn" href="https://github.com/gggaiitx/dcx" target="_blank" rel="noopener" aria-label="GitHub 仓库">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.36 9.36 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.8-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>
+      </a>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="切换主题" aria-pressed="false">
+        <svg class="i-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
+        <svg class="i-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.3A8.5 8.5 0 1 1 9.7 3.5a7 7 0 0 0 10.8 10.8Z"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="error-page" id="main">
+  <div class="wrap">
+    <p class="error-code" aria-hidden="true">404</p>
+    <h1>这个页面不在任务栏上</h1>
+    <p class="lede">你访问的地址可能已经更新或被移动。可以回到首页看看五个模块，或者直接查阅操作文档与接入文档。</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="/index.html">回到首页</a>
+      <a class="btn btn-ghost" href="/docs.html">操作文档</a>
+      <a class="btn btn-ghost" href="/api.html">接入文档</a>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-bottom">
+      <span>© <span data-year>2026</span> DCX · MIT License · 用 Rust 编写</span>
+      <span>静态页面 · 无追踪脚本 <span class="dot-sep">·</span> 截图取自 Windows 11 实机</span>
+    </div>
+  </div>
+</footer>
+
+<script src="/assets/js/site.js?v=20261227a" defer></script>
+</body>
+</html>

@@ -4,12 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DCX — Windows 11 桌面增强平台</title>
-<meta name="description" content="DCX 是一套用 Rust 编写的 Windows 11 桌面增强平台：任务栏主题、桌面收纳盒、文件检索、桌面信息岛、桌面快照。五件事，五个独立进程，宿主常驻托盘。">
+<meta name="description" content="DCX 是一套用 Rust 编写的 Windows 11 桌面增强平台：任务栏主题、桌面收纳盒、文件检索、桌面信息岛、桌面快照。五件事，五个独立进程，宿主常驻托盘。v0.1.6 起收纳盒独立为普通任务栏应用，Dock 可总开关停用。">
+<link rel="canonical" href="https://dcx.shenco.wang/">
+<meta property="og:url" content="https://dcx.shenco.wang/">
+<meta property="og:site_name" content="DCX">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="DCX — Windows 11 桌面增强平台">
+<meta name="twitter:description" content="任务栏主题 · 桌面收纳盒 · 文件检索 · 桌面信息岛 · 桌面快照。用 Rust 编写，MIT License。">
+<meta name="twitter:image" content="https://dcx.shenco.wang/assets/img/hero-desktop.webp">
+<meta name="color-scheme" content="light dark">
 <meta name="author" content="DCX">
 <meta property="og:title" content="DCX — Windows 11 桌面增强平台">
 <meta property="og:description" content="任务栏主题 · 桌面收纳盒 · 文件检索 · 桌面信息岛 · 桌面快照。用 Rust 编写，MIT License。">
 <meta property="og:type" content="website">
-<meta property="og:image" content="assets/img/hero-desktop.webp?v=20261108i">
+<meta property="og:image" content="https://dcx.shenco.wang/assets/img/hero-desktop.webp">
 <meta name="theme-color" content="#f4f7f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0a1011" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="assets/img/mark.svg" type="image/svg+xml">
@@ -29,7 +40,10 @@
     }
   })();
 </script>
-<link rel="stylesheet" href="assets/css/site.css?v=20261108i">
+<link rel="stylesheet" href="assets/css/site.css?v=20261227a">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"DCX","operatingSystem":"Windows 11 x64","applicationCategory":"UtilitiesApplication","softwareVersion":"0.1.6","license":"https://opensource.org/licenses/MIT","url":"https://dcx.shenco.wang/","downloadUrl":"https://github.com/gggaiitx/dcx/releases/latest","codeRepository":"https://github.com/gggaiitx/dcx","inLanguage":"zh-CN","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"description":"Windows 11 桌面增强平台：任务栏主题、桌面收纳盒、文件检索、桌面信息岛、桌面快照，五个独立进程。"}
+</script>
 </head>
 <body>
 <div class="scroll-progress" data-progress aria-hidden="true"></div>
@@ -347,6 +361,7 @@
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>图标缩放 <strong>50–125%</strong>、间距 <strong>−6…+6 px</strong>，连续可调。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>悬停可选 <strong>Background</strong>（只高亮）或 <strong>Dock</strong>（按距离放大并推开相邻图标）。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>任务栏高度 <strong>30–44 DIP</strong>，托盘与 dock 同步伸缩。</span></li>
+            <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span><strong>Dock 总开关</strong>：可随时停用任务栏样式并恢复系统默认，不卸载其它功能；重启 Explorer 之外无需操作别的。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>只作用于主任务栏；Windows 大版本更新后可能需要重新核对元素路径。</span></li>
           </ul>
           <a class="btn btn-ghost btn-sm" href="docs.html#taskbar">任务栏设置详解
@@ -425,6 +440,7 @@
           
 
           <ul class="facts">
+            <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span><strong>普通任务栏应用</strong>：启用后图标由系统任务栏排列，不占固定槽位、不依赖 Dock；点击图标或 <code class="code-inline">Alt+D</code> 开合面板。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>分类是库内的<strong>虚拟元数据</strong>：扩展名规则自动归类，手动拖拽写入 <code class="code-inline">organizer.toml</code> 的 overrides。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>库路径可改；迁移已有文件时会保留手动分类。</span></li>
             <li><span class="fi"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4 4 10-10"/></svg></span><span>列表 / 网格、排序、搜索、文件夹展开、拖放、右键菜单、新建文件夹、重命名、回收站删除。</span></li>
@@ -700,7 +716,7 @@
               <span class="sz">二进制校验和</span>
             </li>
           </ul>
-          
+          <p class="dl-latest"><strong>v0.1.6 更新：</strong>收纳盒改为普通任务栏应用图标，引擎移除固定槽位协议；新增 Dock 总开关，关闭后四个独立应用与热键照常可用。<a href="https://github.com/gggaiitx/dcx/releases/tag/v0.1.6" target="_blank" rel="noopener">查看更新日志</a></p>
         </div>
 
         <div>
@@ -805,6 +821,6 @@
   </div>
 </footer>
 
-<script src="assets/js/site.js?v=20261108i" defer></script>
+<script src="assets/js/site.js?v=20261227a" defer></script>
 </body>
 </html>
