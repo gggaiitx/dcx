@@ -461,7 +461,7 @@ pub fn build_start_menu_theme() -> RuntimeTheme {
         rule(
             "Grid#MainMenu",
             &[
-                "Width=1020",
+                "Width=930",
                 "Height=560",
                 "VerticalAlignment=Bottom",
                 "HorizontalAlignment=Center",
@@ -504,11 +504,11 @@ pub fn build_start_menu_theme() -> RuntimeTheme {
         ),
         rule("Grid#TopLevelSuggestionsRoot", &["Visibility=Collapsed"]),
 
-        // Compact tiles: 88 x 80 DIP lets 11 columns fit a 1020 DIP panel so 52
-        // shortcuts land on one page of five rows.
+        // Compact tiles: 80 x 80 DIP lets 11 narrower columns fit a 930 DIP
+        // panel, one column width slimmer than before, still five rows.
         rule(
             "GridView#AllAppsGrid > * > GridViewItem > * > ContentPresenter > Grid",
-            &["Width=88", "Height=80"],
+            &["Width=80", "Height=80"],
         ),
         // The page is sized to fit every tile; disable the empty scroll rail.
         rule(
