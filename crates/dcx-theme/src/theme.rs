@@ -595,9 +595,9 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
     // tall, ~4 DIP radius hover rectangle whose width follows the content
     // template (32 vs 44 DIP), while the quick-settings and clock pills are
     // 30.4 DIP tall with radius 10. Normalize every single-icon tray button
-    // to one 36 DIP slot: 2 DIP inset on each side leaves a 32 x 30.4 DIP
-    // hover tile with radius 10, and adjacent slots — including the
-    // OmniButton pills, which already have the same inset — sit 4 DIP apart.
+    // to one 32 DIP slot with a 1,4,1,4 inset: the hover tile is 30 x 30.4 DIP
+    // with radius 10, and the OmniButton pills get the same 1 DIP inset, so
+    // every pair of neighbouring tiles sits 2 DIP apart.
     // `ShowDesktopStack` is deliberately not listed: its 12 DIP strip is the
     // show-desktop edge, not a hoverable icon.
     for target in [
@@ -610,13 +610,32 @@ pub fn build_runtime_theme(p: &ThemeParams) -> RuntimeTheme {
         theme.target_styles.push(OwnedTargetStyles {
             target: target.into(),
             styles: vec![
-                "Width=36".into(),
+                "Width=32".into(),
                 "Margin=0".into(),
-                "Padding=$TrayPadding".into(),
+                "Padding=1,4,1,4".into(),
                 "CornerRadius=10".into(),
             ],
         });
     }
+    theme.target_styles.push(OwnedTargetStyles {
+        target: "SystemTray.OmniButton".into(),
+        styles: vec!["Padding=1,4,1,4".into(), "CornerRadius=10".into()],
+    });
+    // `LanguageImageIconContent` measures itself 44 DIP wide, which leaves its
+    // 16 DIP glyph 4 DIP right of centre once the slot is narrowed. Pin the
+    // content box to the slot width so every icon is centred in its tile.
+    theme.target_styles.push(OwnedTargetStyles {
+        target: "SystemTray.LanguageImageIconContent".into(),
+        styles: vec!["Width=32".into()],
+    });
+    // The clock pill carries a 4 DIP notification-badge slot after the clock;
+    // its content is already collapsed, but the empty slot pushes the clock
+    // ~3 DIP left of the tile centre. Collapse the slot itself.
+    theme.target_styles.push(OwnedTargetStyles {
+        target: "SystemTray.OmniButton#NotificationCenterButton > * > StackPanel > ContentPresenter[2]"
+            .into(),
+        styles: vec!["Visibility=Collapsed".into()],
+    });
 
     theme
 }
