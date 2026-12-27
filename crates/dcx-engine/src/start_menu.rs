@@ -276,7 +276,7 @@ struct Tile {
 }
 
 /// Hide uninstall/duplicate shortcuts, then repack the all-apps grid into one
-/// flat page with the trailing partial row centred.
+/// flat, left-aligned page.
 pub fn refresh() {
     ensure_timer();
     let site = crate::tap::SITE.load(Ordering::SeqCst);
@@ -480,15 +480,6 @@ pub fn refresh() {
     }
     let cols = ((wrap_w / cell_w).floor() as usize).max(1);
     let rows = (tiles.len() + cols - 1) / cols;
-    let last_row_start = rows.saturating_sub(1) * cols;
-    let last_row_count = tiles.len() - last_row_start;
-    // Centre the partial trailing row so its empty cells split evenly on both
-    // sides instead of leaving a gap at the right edge.
-    let last_row_offset = if last_row_count < cols {
-        ((cols - last_row_count) as f64 * cell_w) / 2.0
-    } else {
-        0.0
-    };
 
     if let Ok(mut changed) = LAST_LOG.lock() {
         let sig = (tiles.len(), cols, rows);
@@ -519,12 +510,7 @@ pub fn refresh() {
     });
     for (index, tile) in tiles.iter().enumerate() {
         let row = index / cols;
-        let target_x = if index >= last_row_start {
-            grid_x + last_row_offset + (index - last_row_start) as f64 * cell_w
-        } else {
-            grid_x + (index % cols) as f64 * cell_w
-        };
-        let tx = target_x - tile.x;
+        let tx = grid_x + (index % cols) as f64 * cell_w - tile.x;
         let ty = grid_y + row as f64 * cell_h - tile.y;
         let pos = cache.iter().position(|it| it.handle == tile.handle);
         let slot = match pos {

@@ -68,7 +68,7 @@
 </tr>
 <tr data-line="55">
 <td><strong>开始菜单</strong></td>
-<td>注入 <code>StartMenuExperienceHost.exe</code>：圆角玻璃面板、搜索胶囊、青绿标题与圆角悬停；收起已固定/分组标题，应用按字母排序去重后以 80×80 磁贴 11 列一页平铺（末行居中），默认网格视图并隐藏「卸载…」快捷方式</td>
+<td>注入 <code>StartMenuExperienceHost.exe</code>：圆角玻璃面板、搜索胶囊、青绿标题与圆角悬停；收起已固定/分组标题，应用按字母排序去重后以 80×80 磁贴 11 列一页平铺（逐行靠左），默认网格视图并隐藏「卸载…」快捷方式</td>
 </tr>
 <tr data-line="55">
 <td><strong>桌面收纳盒</strong></td>
@@ -107,7 +107,7 @@
 <p data-line="65"><code>dcx_engine.dll</code> 同时注入 <code>StartMenuExperienceHost.exe</code>，用同一套运行时规则重绘 Windows 11 开始菜单：</p>
 <ul data-line="65">
 <li>圆角玻璃面板（930×560 DIP，贴靠任务栏上方）、胶囊搜索框、青绿分组标题、圆角磁贴/列表/底部按钮悬停</li>
-<li>默认网格视图（<code>AllAppsViewMode = 1</code>）；收起「已固定」、分组标题与「全部」标题；应用快捷键按字母排序，去掉「最常用」里的重复项，以 80×80 磁贴按 11 列一页平铺（末行不足一行时居中），无滚动条</li>
+<li>默认网格视图（<code>AllAppsViewMode = 1</code>）；收起「已固定」、分组标题与「全部」标题；应用快捷键按字母排序，去掉「最常用」里的重复项，以 80×80 磁贴按 11 列一页平铺（逐行靠左对齐），无滚动条</li>
 <li>「卸载 …」/「Uninstall」快捷方式自动隐藏（主列表与文件夹弹层内都生效）</li>
 <li>「退出并恢复任务栏」时会同步重启开始菜单宿主，撤销主题</li>
 </ul>
