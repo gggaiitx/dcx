@@ -163,6 +163,11 @@ pub struct App {
     /// for a moment) from winit briefly showing the window during start-up.
     last_iconic: Option<bool>,
     closed_at: Option<Instant>,
+    /// When the panel last transitioned closed -> open. The click that
+    /// restores the minimized window from the taskbar button ends with a mouse
+    /// release over the taskbar; without this grace period that release was
+    /// treated as an outside click and closed the panel again immediately.
+    opened_at: Option<Instant>,
 
     geo: Option<Geo>,
     open: bool,
@@ -246,6 +251,7 @@ impl App {
             scale: 1.0,
             last_iconic: None,
             closed_at: None,
+            opened_at: None,
             geo: None,
             open: false,
             pinned: false,
@@ -426,6 +432,7 @@ impl App {
         win::restore(self.win.hwnd);
         if !self.open {
             self.open = true;
+            self.opened_at = Some(Instant::now());
             // Files saved while the panel was closed were not scanned (and
             // therefore not absorbed). Capture them, then land on 「最近」 so
             // the just-saved file is the first thing in view.
@@ -623,6 +630,10 @@ impl App {
             && !self.press_over_ui
             && !self.press_was_gesture
             && self.model.dialog.is_none()
+            && self
+                .opened_at
+                .map(|t| t.elapsed() >= Duration::from_millis(250))
+                .unwrap_or(true)
         {
             self.close_panel();
             return;
