@@ -558,8 +558,40 @@ fn draw_edge_hover(d: &Draw<'_>, ui: &mut egui::Ui, panel: Rect) {
     }
 }
 
-fn icon_button(ui: &mut egui::Ui, r: Rect, s: &Skin, kind: IconKind) -> egui::Response {
-    icon_button_id(ui, r, s, kind, None)
+fn icon_hover_bg(s: &Skin) -> Color32 {
+    if s.dark {
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x24)
+    } else {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x14)
+    }
+}
+
+fn icon_pressed_bg(s: &Skin) -> Color32 {
+    if s.dark {
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x32)
+    } else {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x24)
+    }
+}
+
+fn close_hover_bg(s: &Skin) -> Color32 {
+    let d = s.danger;
+    Color32::from_rgba_unmultiplied(d.r(), d.g(), d.b(), if s.dark { 0x3A } else { 0x26 })
+}
+
+fn close_pressed_bg(s: &Skin) -> Color32 {
+    let d = s.danger;
+    Color32::from_rgba_unmultiplied(d.r(), d.g(), d.b(), if s.dark { 0x56 } else { 0x3C })
+}
+
+fn icon_button(
+    ui: &mut egui::Ui,
+    r: Rect,
+    s: &Skin,
+    kind: IconKind,
+    danger: bool,
+) -> egui::Response {
+    icon_button_id(ui, r, s, kind, None, danger)
 }
 
 /// The same button with an explicit widget id.
@@ -575,16 +607,37 @@ fn icon_button_id(
     s: &Skin,
     kind: IconKind,
     id: Option<egui::Id>,
+    danger: bool,
 ) -> egui::Response {
     let resp = match id {
         Some(id) => ui.interact(r, id, Sense::click()),
         None => ui.allocate_rect(r, Sense::click()),
     };
-    if resp.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(6.0), s.hover);
+    let hovered = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    if down {
+        let bg = if danger {
+            close_pressed_bg(s)
+        } else {
+            icon_pressed_bg(s)
+        };
+        ui.painter().rect_filled(r, Rounding::same(7.0), bg);
+    } else if hovered {
+        let bg = if danger {
+            close_hover_bg(s)
+        } else {
+            icon_hover_bg(s)
+        };
+        ui.painter().rect_filled(r, Rounding::same(7.0), bg);
     }
     let c = r.center();
-    let col = if resp.hovered() { s.text } else { s.secondary };
+    let col = if danger && (hovered || down) {
+        s.danger
+    } else if hovered || down {
+        s.text
+    } else {
+        s.secondary
+    };
     let st = Stroke::new(1.4_f32, col);
     let p = ui.painter().clone();
     match kind {
@@ -723,9 +776,9 @@ fn draw_header(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
     let sort_w = (total - 8.0 - 26.0 * 4.0 - 4.0 * 4.0 - 4.0).max(26.0);
     let sort_r = cell(x, sort_w);
 
-    let close = icon_button(ui, close_r, &s, IconKind::Close);
-    let more = icon_button(ui, more_r, &s, IconKind::More);
-    let disp = icon_button(ui, disp_r, &s, IconKind::Display);
+    let close = icon_button(ui, close_r, &s, IconKind::Close, true);
+    let more = icon_button(ui, more_r, &s, IconKind::More, false);
+    let disp = icon_button(ui, disp_r, &s, IconKind::Display, false);
     let view = icon_button(
         ui,
         view_r,
@@ -735,31 +788,59 @@ fn draw_header(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
         } else {
             IconKind::Grid
         },
+        false,
     );
+    let sort_resp = ui.interact(sort_r, egui::Id::new("dcx-header-sort"), Sense::click());
+    let sort_hot = sort_resp.hovered() || sort_resp.is_pointer_button_down_on();
     // Sort is a chip with the current key when there is room for the label.
     if wide {
-        chip(ui, sort_r, &s, "", false);
+        ui.painter().rect_filled(
+            sort_r,
+            Rounding::same(5.0),
+            if sort_hot { s.accent_soft } else { s.surface },
+        );
+        ui.painter().rect_stroke(
+            sort_r,
+            Rounding::same(5.0),
+            Stroke::new(
+                1.0_f32,
+                if sort_hot { s.accent } else { s.hairline },
+            ),
+        );
         text(
             ui.painter(),
             Pos2::new(sort_r.left() + 10.0, sort_r.center().y),
             Align2::LEFT_CENTER,
             "排序",
             11.0,
-            s.secondary,
+            if sort_hot { s.accent } else { s.secondary },
         );
         // Drawn, not "▾": the CJK font has no glyph for U+25BE and it showed
         // up as a tofu box in the header.
         let c = Pos2::new(sort_r.right() - 11.0, sort_r.center().y + 1.0);
+        let chev_col = if sort_hot { s.accent } else { s.tertiary };
         ui.painter().line_segment(
             [Pos2::new(c.x - 3.2, c.y - 1.6), Pos2::new(c.x, c.y + 1.6)],
-            Stroke::new(1.2_f32, s.tertiary),
+            Stroke::new(1.2_f32, chev_col),
         );
         ui.painter().line_segment(
             [Pos2::new(c.x, c.y + 1.6), Pos2::new(c.x + 3.2, c.y - 1.6)],
-            Stroke::new(1.2_f32, s.tertiary),
+            Stroke::new(1.2_f32, chev_col),
         );
     } else {
-        glyph_button(ui, sort_r, &s, MenuIcon::ArrowUpDown);
+        if sort_resp.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(sort_r, Rounding::same(7.0), icon_pressed_bg(&s));
+        } else if sort_resp.hovered() {
+            ui.painter()
+                .rect_filled(sort_r, Rounding::same(7.0), icon_hover_bg(&s));
+        }
+        menu_icon(
+            ui.painter(),
+            Rect::from_center_size(sort_r.center(), Vec2::splat(15.0)),
+            MenuIcon::ArrowUpDown,
+            if sort_hot { s.text } else { s.secondary },
+        );
     }
     ui.painter().vline(
         sep_x,
@@ -795,7 +876,6 @@ fn draw_header(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
     if view.clicked() && !d.blocked() {
         d.push(Cmd::ToggleView);
     }
-    let sort_resp = ui.allocate_rect(sort_r, Sense::click());
     if sort_resp.clicked() && !d.blocked() {
         let items = d.model.sort_items();
         d.model.open_popup(
@@ -805,32 +885,11 @@ fn draw_header(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
             188.0,
         );
     }
-    if sort_resp.hovered() {
-        ui.painter()
-            .rect_stroke(sort_r, Rounding::same(5.0), Stroke::new(1.0_f32, s.accent));
-    }
     sort_resp.on_hover_text("排序方式");
 
     if ui.allocate_rect(d.header_rect, Sense::hover()).hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
-}
-
-/// Icon button that uses the shared menu glyph set, so the header and the
-/// dropdown menus cannot drift apart.
-fn glyph_button(ui: &mut egui::Ui, r: Rect, s: &Skin, icon: MenuIcon) -> egui::Response {
-    let resp = ui.allocate_rect(r, Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, Rounding::same(6.0), s.hover);
-    }
-    let col = if resp.hovered() { s.text } else { s.secondary };
-    menu_icon(
-        ui.painter(),
-        Rect::from_center_size(r.center(), Vec2::splat(15.0)),
-        icon,
-        col,
-    );
-    resp
 }
 
 fn draw_search(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
@@ -909,7 +968,7 @@ fn draw_search(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
             Pos2::new(box_r.right() - 16.0, box_r.center().y),
             Vec2::splat(18.0),
         );
-        let cr = icon_button(ui, clear, &s, IconKind::Close);
+        let cr = icon_button(ui, clear, &s, IconKind::Close, false);
         if cr.clicked() && !d.blocked() {
             d.model.query.clear();
             d.model.on_query_changed();
@@ -1043,6 +1102,7 @@ fn draw_tabs(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
                 &s,
                 IconKind::ChevronLeft,
                 Some(egui::Id::new("dcx-tab-prev")),
+                false,
             )
             .clicked()
             {
@@ -1057,6 +1117,7 @@ fn draw_tabs(d: &mut Draw<'_>, ui: &mut egui::Ui, r: Rect) {
                 &s,
                 IconKind::ChevronRight,
                 Some(egui::Id::new("dcx-tab-next")),
+                false,
             )
             .clicked()
             {
