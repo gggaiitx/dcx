@@ -18,6 +18,7 @@
 //! values live in Explorer, so they outlive this process and are only reset when
 //! the shell rebuilds its taskbar.
 
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -91,11 +92,7 @@ fn restore() -> Result<(), String> {
     // folder report), remove the flattened shortcut copies, then kill any Start
     // host Explorer relaunched so its cached app list cannot keep ghost tiles.
     let kill_start = || {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = crate::injector::kill_start_menu_hosts();
     };
     kill_start();
     if result.is_ok() {
@@ -168,8 +165,10 @@ fn restart_shell() -> Result<(), String> {
 }
 
 fn kill_shell() -> Result<(), String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let status = Command::new("taskkill")
         .args(["/F", "/IM", "explorer.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();

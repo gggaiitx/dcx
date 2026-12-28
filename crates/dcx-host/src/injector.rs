@@ -37,6 +37,8 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 extern "system" {
     fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
     fn CloseHandle(handle: isize) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
     fn Process32FirstW(snapshot: isize, entry: *mut PROCESSENTRY32W) -> i32;
     fn Process32NextW(snapshot: isize, entry: *mut PROCESSENTRY32W) -> i32;
     fn Module32FirstW(snapshot: isize, entry: *mut MODULEENTRY32W) -> i32;
@@ -114,6 +116,25 @@ fn explorer_pids() -> Vec<u32> {
 /// The Start menu host process (Win11 XAML Start menu).
 pub(crate) fn start_menu_pids() -> Vec<u32> {
     process_pids("StartMenuExperienceHost.exe")
+}
+
+/// Stop every running StartMenuExperienceHost process without spawning a
+/// console helper (a GUI host running `taskkill` flashes a black window).
+pub(crate) fn kill_start_menu_hosts() -> bool {
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    let mut killed = false;
+    for pid in start_menu_pids() {
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if handle != 0 {
+                if TerminateProcess(handle, 1) != 0 {
+                    killed = true;
+                }
+                CloseHandle(handle);
+            }
+        }
+    }
+    killed
 }
 
 /// Whether `pid` already hosts a module whose name (or path) matches `name`.
@@ -426,11 +447,7 @@ fn ensure_start_menu_grid_view() -> bool {
 pub fn ensure_start_menu_defaults() {
     if ensure_start_menu_grid_view() {
         println!("[dcx-host] Start menu default view set to grid — restarting StartMenuExperienceHost");
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        kill_start_menu_hosts();
     }
 }
 

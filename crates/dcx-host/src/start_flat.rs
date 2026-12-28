@@ -21,7 +21,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -90,7 +89,6 @@ extern "system" {
 }
 
 const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
-const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
 const SHCNF_PATHW: u32 = 0x0005;
 const SHCNF_FLUSH: u32 = 0x1000;
 
@@ -112,9 +110,6 @@ fn notify_programs_changed() {
                 std::ptr::null(),
             );
         }
-    }
-    unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, 0, std::ptr::null(), std::ptr::null());
     }
 }
 
@@ -657,12 +652,7 @@ fn start_visible() -> bool {
 }
 
 fn restart_start_host() {
-    let status = Command::new("taskkill")
-        .args(["/F", "/IM", "StartMenuExperienceHost.exe"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if matches!(status, Ok(s) if s.success()) {
+    if crate::injector::kill_start_menu_hosts() {
         println!("[dcx-host] start flat: restarted Start host to re-index shortcuts");
     }
 }
