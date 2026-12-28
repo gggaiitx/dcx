@@ -104,7 +104,6 @@ struct Msg {
 #[link(name = "user32")]
 extern "system" {
     fn WindowFromPoint(pt: Point) -> isize;
-    fn GetSystemMetrics(index: i32) -> i32;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
     fn CallWindowProcW(proc_: isize, hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
@@ -282,17 +281,11 @@ pub fn apply_scroll() {
 }
 
 fn start_menu_visible() -> bool {
-    unsafe {
-        let x = GetSystemMetrics(0) / 2;
-        let y = GetSystemMetrics(1) / 2;
-        let hwnd = WindowFromPoint(Point { x, y });
-        if hwnd == 0 {
-            return false;
-        }
-        let mut pid: u32 = 0;
-        dcx_win32::GetWindowThreadProcessId(hwnd, &mut pid);
-        pid == dcx_win32::GetCurrentProcessId()
+    let hwnd = crate::bootstrap::target_hwnd();
+    if hwnd == 0 {
+        return false;
     }
+    unsafe { dcx_win32::IsWindowVisible(hwnd) != 0 && !dcx_win32::is_cloaked(hwnd) }
 }
 
 unsafe extern "system" fn tick_proc(_hwnd: isize, _msg: u32, _id: usize, _time: u32) {

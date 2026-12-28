@@ -125,7 +125,7 @@ pub fn restart_shell_keep_host() -> Result<(), String> {
 
 fn restart_shell() -> Result<(), String> {
     // 1. Stop re-injection before the shell goes away. The watchdog polls every
-    //    5 s and would otherwise put the engine straight back into the fresh
+    //    0.5 s and would otherwise put the engine straight back into the fresh
     //    Explorer while this process is still alive, which makes the restart
     //    look like it did nothing.
     crate::injector::pause();

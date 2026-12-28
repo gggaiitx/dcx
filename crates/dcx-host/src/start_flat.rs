@@ -563,9 +563,10 @@ fn reconcile(state: &mut State) -> bool {
         }
         // A suppressed shortcut whose source disappeared is stale; drop the
         // mark so a later reinstall can surface it again.
-        let dir_keys: Vec<String> = dirs
+        let dir_keys: Vec<String> = folder
+            .dirs
             .iter()
-            .map(|p| p.to_string_lossy().to_lowercase())
+            .map(|d| d.to_lowercase())
             .collect();
         state.suppressed.retain(|s| {
             let key = s.to_lowercase();
@@ -608,19 +609,29 @@ fn start_visible() -> bool {
     if pids.is_empty() {
         return false;
     }
+    let class: Vec<u16> = "Windows.UI.Core.CoreWindow"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut after: isize = 0;
     unsafe {
-        let point = dcx_win32::POINT {
-            x: dcx_win32::GetSystemMetrics(0) / 2,
-            y: dcx_win32::GetSystemMetrics(1) / 2,
-        };
-        let hwnd = dcx_win32::WindowFromPoint(point);
-        if hwnd == 0 {
-            return false;
+        loop {
+            let hwnd = dcx_win32::FindWindowExW(0, after, class.as_ptr(), std::ptr::null());
+            if hwnd == 0 {
+                break;
+            }
+            after = hwnd;
+            let mut pid: u32 = 0;
+            dcx_win32::GetWindowThreadProcessId(hwnd, &mut pid);
+            if pids.contains(&pid)
+                && dcx_win32::IsWindowVisible(hwnd) != 0
+                && !dcx_win32::is_cloaked(hwnd)
+            {
+                return true;
+            }
         }
-        let mut pid: u32 = 0;
-        dcx_win32::GetWindowThreadProcessId(hwnd, &mut pid);
-        pids.contains(&pid)
     }
+    false
 }
 
 fn restart_start_host() {

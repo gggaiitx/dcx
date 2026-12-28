@@ -3,7 +3,7 @@
 //!
 //! Why a watchdog instead of a one-shot: Explorer can restart (crash, `taskkill`,
 //! logoff/on), and a restarted Explorer is a fresh process with no DLL. So we
-//! poll every few seconds, inject any Explorer that does not yet host the DLL,
+//! poll several times a second, inject any Explorer that does not yet host the DLL,
 //! and forget PIDs that have gone away.
 //!
 //! Injection itself is delegated to the existing `wh_injector.exe` (classic
@@ -225,7 +225,7 @@ fn supported() -> bool {
 }
 
 /// Whether the user's dock (taskbar style) master switch is on. Read from
-/// `settings.toml` on the watchdog's own 5 s beat; the settings window writes
+/// `settings.toml` on the watchdog's own beat; the settings window writes
 /// the file first and only then restarts Explorer, so the watchdog already
 /// sees `false` while the fresh shell comes up and does not re-inject.
 fn dock_enabled() -> bool {
@@ -235,7 +235,7 @@ fn dock_enabled() -> bool {
 /// Spawn the background thread that keeps Explorer injected.
 ///
 /// Unsupported platforms skip the thread entirely: enumerating Explorer PIDs
-/// every 5 s and injecting a DLL that can never connect is exactly the silent
+/// every poll and injecting a DLL that can never connect is exactly the silent
 /// busy-loop the capability gate exists to prevent.
 pub fn spawn_watchdog() {
     if !supported() {
@@ -249,7 +249,7 @@ pub fn spawn_watchdog() {
     thread::spawn(|| {
         let mut injected: HashSet<u32> = HashSet::new();
         // pid → (consecutive failures, next attempt). A permanently failing
-        // injection used to respawn `wh_injector.exe` every 5 s for the whole
+        // injection used to respawn `wh_injector.exe` every tick for the whole
         // session, filling `host.log` and spawning processes forever.
         let mut retry: HashMap<u32, (u32, Instant)> = HashMap::new();
         let mut logged_off = false;
@@ -447,7 +447,7 @@ pub fn ensure_start_menu_defaults() {
 ///
 /// The settings window's 「重新应用」 calls this right after rewriting the file,
 /// so a shell that restarted — or a host started without the watchdog, like
-/// `--settings` — gets the engine back without waiting out the 5 s poll. Unlike
+/// `--settings` — gets the engine back without waiting out the poll interval. Unlike
 /// the background pass it reports *why* it failed, because the user is standing
 /// in front of the window waiting for the taskbar to change.
 ///
