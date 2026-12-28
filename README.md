@@ -18,7 +18,7 @@
 
 DCX 是一套用 Rust 编写的 Windows 11 桌面增强平台。它把五件事做成彼此独立的进程：**任务栏主题**、**桌面收纳盒**、**文件检索**、**桌面信息岛**、**桌面快照**。宿主常驻托盘，负责注入看门狗、应用生命周期、全局热键和统一设置中心；应用崩溃不会带走宿主，宿主退出会统一停止应用。
 
-> 当前版本 **v0.1.6**，已在 Windows 11 `10.0.26200` x64 实机验证。任务栏引擎针对当前 Win11 视觉树实现，Windows 大版本更新后可能需要重新核对元素路径。
+> 当前版本 **v0.1.7**，已在 Windows 11 `10.0.26200` x64 实机验证。任务栏引擎针对当前 Win11 视觉树实现，Windows 大版本更新后可能需要重新核对元素路径。
 
 ## 效果
 
@@ -145,7 +145,7 @@ DCX 是一套用 Rust 编写的 Windows 11 桌面增强平台。它把五件事�
 
 从 [Releases](https://github.com/gggaiitx/dcx/releases/latest) 下载：
 
-- `DCX-v0.1.6-win64.zip` — 便携包
+- `DCX-v0.1.7-win64.zip` — 便携包
 - `SHA256SUMS.txt` — 二进制校验和
 
 1. 解压整个 `DCX` 文件夹到任意位置（不要只取出 exe，宿主按同目录查找 `dcx-box.exe`、`dcx-search.exe`、`dcx-island.exe`、`dcx-snip.exe`、`dcx_engine.dll` 和 `wh_injector.exe`）。
@@ -259,6 +259,7 @@ dcx/
 | 文件 | 所有者 | 内容 |
 |---|---|---|
 | `settings.toml` | 宿主 / 引擎 | Dock 总开关 `taskbar_enabled`、任务栏形状、图标缩放、间距、高度、悬停效果 |
+| `start_flat.toml` | 宿主 | 开始菜单文件夹展开的快捷方式清单与用户删除记录（`suppressed`） |
 | `organizer.toml` | 宿主 / 收纳盒 | 分类、手动分类、收纳库路径、视图偏好 |
 | `search.toml` | 宿主 / 检索 | 快捷键、检索范围、排除规则、索引策略 |
 | `island.toml` | 宿主 / 信息岛 | 唯一启停开关、时钟/性能、任务、剪贴板、渠道与出站配置 |

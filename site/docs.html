@@ -36,7 +36,7 @@
     }
   })();
 </script>
-<link rel="stylesheet" href="assets/css/site.css?v=20261227a">
+<link rel="stylesheet" href="assets/css/site.css?v=20261228a">
 </head>
 <body>
 <div class="scroll-progress" data-progress aria-hidden="true"></div>
@@ -47,7 +47,7 @@
     <a class="brand" href="index.html" aria-label="DCX 首页">
       <img src="assets/img/mark.svg" alt="" width="28" height="28">
       <span class="brand-name">DCX</span>
-      <span class="brand-ver">v0.1.6</span>
+      <span class="brand-ver">v0.1.7</span>
     </a>
     <nav class="site-nav" aria-label="主导航">
       <a href="index.html#features">功能</a>
@@ -87,9 +87,9 @@
         <span>操作文档</span>
       </nav>
       <h1>操作文档</h1>
-      <p class="lede">从解压到恢复任务栏：安装与启动、五个模块的日常操作、配置文件与故障排查。对应 DCX v0.1.6，Windows 11 x64。</p>
+      <p class="lede">从解压到恢复任务栏：安装与启动、五个模块的日常操作、配置文件与故障排查。对应 DCX v0.1.7，Windows 11 x64。</p>
       <div class="doc-meta">
-        <span class="pill pill-accent">v0.1.6</span>
+        <span class="pill pill-accent">v0.1.7</span>
         <span class="pill">Windows 11 x64</span>
         <span class="pill">无需安装</span>
         <span class="pill">约 15 分钟</span>
@@ -131,7 +131,7 @@
         </nav>
       </div>
       </div>
-      <p class="side-foot">最后更新 2026-12-27<br>对应 DCX v0.1.6</p>
+      <p class="side-foot">最后更新 2026-12-28<br>对应 DCX v0.1.7</p>
     </aside>
 
     <div class="doc-main">
@@ -178,7 +178,7 @@
         <h3>首次运行</h3>
         <p>首次运行可能被 SmartScreen 提示，因为构建与发布包都没有签名。选择「更多信息 → 仍要运行」即可。请只从官网下载页或本仓库的 Releases 下载，并用 <code class="code-inline">SHA256SUMS.txt</code> 校验：</p>
         <div class="code" data-lang="PowerShell">
-<pre>Get-FileHash .\DCX-v0.1.6-win64.zip -Algorithm SHA256</pre>
+<pre>Get-FileHash .\DCX-v0.1.7-win64.zip -Algorithm SHA256</pre>
         </div>
         <p>系统要求是 <strong>Windows 11 x64</strong>（任务栏样式）。其它独立功能在 Windows 10 及更早版本同样可用：平台启动时识别版本，非 Win11 会停用整个任务栏样式页、跳过引擎注入与轮询。32 位进程不会加载 64 位引擎，但任务栏本身是 64 位 Explorer，不受影响。</p>
       </section>
@@ -254,6 +254,14 @@
         </div>
 
         <p>引擎只处理主任务栏。多任务栏与第三方任务栏壳没有适配；Windows 大版本更新后，XAML 视觉树可能变化，需要重新核对元素路径。</p>
+
+        <h3>开始菜单</h3>
+        <p>同一引擎也会注入 <code class="code-inline">StartMenuExperienceHost.exe</code>：默认网格视图、930×560 DIP 圆角玻璃面板与 80 DIP 磁贴；已固定/分组标题隐藏，应用按字母排序去重并隐藏「卸载…」/ <code class="code-inline">Uninstall</code> 快捷方式。</p>
+        <ul>
+          <li><strong>文件夹磁贴展开</strong>：Windows 把同一开始菜单文件夹内的快捷方式收成一个文件夹磁贴；宿主会把这些子项复制为独立的根级快捷方式（按 <code class="code-inline">desktop.ini</code> 本地化名称，跳过卸载项），下次打开开始菜单即显示为单个应用磁贴。</li>
+          <li><strong>全尺寸滚动</strong>：磁贴保持 80 DIP、11 列逐行靠左；超出面板高度时用滚轮上下滚动，不再缩小磁贴。</li>
+          <li><strong>尊重手动删除</strong>：在用户开始菜单目录删除展开出的快捷方式后，会记入 <code class="code-inline">start_flat.toml</code> 的 <code class="code-inline">suppressed</code>，不会被重新恢复；「退出并恢复任务栏」时删除副本并刷新外壳缓存。</li>
+        </ul>
       </section>
 
       <!-- 04 收纳盒 -->
@@ -264,7 +272,7 @@
         <h3>打开与收起</h3>
         <ul>
           <li>全局热键 <kbd>Alt</kbd> + <kbd>D</kbd> 唤出 / 收起。热键可在「设置 → 桌面整理」修改或关闭。</li>
-          <li>启用后收纳盒以普通应用图标出现在任务栏，点图标展开面板，再点一次（或最小化）收起；不占固定槽位，也不依赖 Dock 是否启用。</li>
+          <li>启用后收纳盒以普通应用图标出现在任务栏，点图标展开面板，再点一次（或最小化）收起；不占固定槽位，也不依赖 Dock 是否启用。从任务栏恢复时不会把这次点击误判为外部点击而闪屏；标题栏按钮悬停有明确底色，关闭按钮为柔和红色悬停。</li>
           <li>底部的「收纳」按钮：<strong>单击</strong>复制收纳库路径，<strong>双击</strong>打开收纳库文件夹。</li>
         </ul>
 
@@ -461,6 +469,7 @@
             <thead><tr><th>文件</th><th>所有者</th><th>内容</th></tr></thead>
             <tbody>
               <tr><td><code>settings.toml</code></td><td>宿主 / 引擎</td><td>Dock 总开关 <code>taskbar_enabled</code>、形状、缩放、间距、高度、悬停效果</td></tr>
+              <tr><td><code>start_flat.toml</code></td><td>宿主</td><td>开始菜单文件夹展开的快捷方式清单与用户删除记录（<code>suppressed</code>）</td></tr>
               <tr><td><code>organizer.toml</code></td><td>宿主 / 收纳盒</td><td>分类、手动分类、收纳库路径、视图偏好</td></tr>
               <tr><td><code>search.toml</code></td><td>宿主 / 检索</td><td>热键、检索范围、排除规则、内容检索策略</td></tr>
               <tr><td><code>island.toml</code></td><td>宿主 / 信息岛</td><td>启停、时钟 / 性能、任务、剪贴板、渠道与出站</td></tr>
@@ -579,7 +588,7 @@ ui_theme = <span class="s">"Light"</span>          <span class="c"># 只影响�
           <span class="brand-name">DCX</span>
         </a>
         <p>Windows 11 桌面增强平台。任务栏主题、桌面收纳盒、文件检索、桌面信息岛、桌面快照，五个进程，一个托盘。</p>
-        <span class="pill">v0.1.6 · Windows 11 x64</span>
+        <span class="pill">v0.1.7 · Windows 11 x64</span>
       </div>
       <div class="footer-col">
         <h3>产品</h3>
@@ -617,6 +626,6 @@ ui_theme = <span class="s">"Light"</span>          <span class="c"># 只影响�
   </div>
 </footer>
 
-<script src="assets/js/site.js?v=20261227a" defer></script>
+<script src="assets/js/site.js?v=20261228a" defer></script>
 </body>
 </html>

@@ -892,7 +892,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dcx-blur"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cc",
  "dcx-win32",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-box"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-organizer",
  "dcx-win32",
@@ -912,14 +912,14 @@ dependencies = [
 
 [[package]]
 name = "dcx-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-win32",
 ]
 
 [[package]]
 name = "dcx-effect-corners"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-core",
  "dcx-win32",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-engine"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cc",
  "dcx-blur",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-host"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-core",
  "dcx-effect-corners",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-island"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-island-config",
  "dcx-organizer",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-island-config"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-win32",
  "serde",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-organizer"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-win32",
  "serde",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-search"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "crossbeam-channel",
  "dcx-organizer",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-settings"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dcx-win32",
  "serde",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "dcx-snip"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "base64",
  "dcx-win32",
@@ -1041,15 +1041,15 @@ dependencies = [
 
 [[package]]
 name = "dcx-theme"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "dcx-win32"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "dcx-xaml"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "cc",
  "dcx-win32",
