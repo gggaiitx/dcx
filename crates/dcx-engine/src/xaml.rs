@@ -49,6 +49,7 @@ pub struct ParentChildRelation {
 }
 
 pub const VISUAL_MUTATION_ADD: i32 = 0;
+pub const VISUAL_MUTATION_REMOVE: i32 = 1;
 
 // --- abstract COM pointer ---------------------------------------------------
 
@@ -232,6 +233,19 @@ unsafe extern "system" fn cb_on_change(
     element: VisualElement,
     mutation: i32,
 ) -> HRESULT {
+    if mutation == VISUAL_MUTATION_REMOVE {
+        if crate::is_start_menu() {
+            let ty = bstr_to_string(element.Type);
+            let short_ty = ty.rsplit('.').next().unwrap_or(&ty);
+            if matches!(
+                short_ty,
+                "GridViewItem" | "GridViewHeaderItem" | "GridView" | "FolderModal"
+            ) {
+                crate::start_menu::note_change();
+            }
+        }
+        return S_OK;
+    }
     if mutation != VISUAL_MUTATION_ADD {
         return S_OK;
     }

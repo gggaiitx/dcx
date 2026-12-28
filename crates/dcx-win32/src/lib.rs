@@ -341,6 +341,7 @@ pub const AC_SRC_ALPHA: u8 = 0x01;
 pub const PW_RENDERFULLCONTENT: UINT = 0x0000_0002;
 
 pub const DWMWA_CLOAK: DWORD = 13;
+pub const DWMWA_CLOAKED: DWORD = 14;
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: DWORD = 3;
 /// `DWMWA_WINDOW_CORNER_PREFERENCE`. Setting it on a window that has no frame
 /// of its own makes DWM draw one (rounded outline + 1 px border), so it is only
@@ -1311,9 +1312,11 @@ pub unsafe fn ex_style(hwnd: HWND) -> DWORD {
 /// screen). It is `IsWindowVisible`, yet nothing of it is drawn.
 pub unsafe fn is_cloaked(hwnd: HWND) -> bool {
     let mut v: BOOL = FALSE;
+    // DWMWA_CLOAKED (14) is the read-only query attribute; 13 (DWMWA_CLOAK)
+    // is write-only and DwmGetWindowAttribute fails with E_INVALIDARG for it.
     DwmGetWindowAttribute(
         hwnd,
-        DWMWA_CLOAK,
+        DWMWA_CLOAKED,
         &mut v as *mut BOOL as *mut c_void,
         core::mem::size_of::<BOOL>() as DWORD,
     ) == 0

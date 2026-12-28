@@ -621,6 +621,24 @@ unsafe fn fast_offset(
     }
 }
 
+/// True when the element is still attached to a live visual tree; TAP only
+/// reports additions, so records for deleted tiles linger in the snapshot and
+/// must not take up grid slots.
+unsafe fn is_live(site: *mut c_void, handle: u64) -> bool {
+    let Some(el) = ComPtr(site).get_inspectable(handle) else {
+        return false;
+    };
+    let parent = xaml::visual_parent(XamlPtr(el.0));
+    el.release();
+    match parent {
+        Some(p) => {
+            p.release();
+            true
+        }
+        None => false,
+    }
+}
+
 /// Hide uninstall/duplicate shortcuts and expanded folder tiles, then repack
 /// the all-apps grid into one flat, left-aligned page.
 pub fn refresh() {
@@ -689,6 +707,9 @@ pub fn refresh() {
         if pinned.is_some_and(|p| is_descendant(&snapshot, &by_handle, r.handle, p)) {
             continue;
         }
+        if !(unsafe { is_live(site, r.handle) }) {
+            continue;
+        }
         let label = item_texts
             .get(&r.handle)
             .map(|texts| pick_label(texts))
@@ -729,6 +750,9 @@ pub fn refresh() {
             continue;
         }
         if uninstall_items.contains(&r.handle) || expanded_suite.contains(&r.handle) {
+            continue;
+        }
+        if !(unsafe { is_live(site, r.handle) }) {
             continue;
         }
         let label = item_texts
@@ -803,6 +827,9 @@ pub fn refresh() {
         if !hidden_items.contains(&r.handle) {
             continue;
         }
+        if !(unsafe { is_live(site, r.handle) }) {
+            continue;
+        }
         let offset = pos
             .get(&r.handle)
             .copied()
@@ -819,6 +846,9 @@ pub fn refresh() {
                 continue;
             }
             if is_descendant(&snapshot, &by_handle, r.handle, grid_handle) {
+                continue;
+            }
+            if !(unsafe { is_live(site, r.handle) }) {
                 continue;
             }
             present.insert(r.handle);

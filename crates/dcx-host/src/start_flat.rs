@@ -431,20 +431,35 @@ fn resolve_folder(label: &str) -> Option<(Vec<String>, Vec<Child>)> {
     Some((dir_strings, children))
 }
 
+fn destination_file(child: &Child) -> String {
+    format!("{}.{}", sanitize(&child.label), child.ext)
+}
+
+fn suppress_source(state: &mut State, source: &Path, file: &str, reason: &str) {
+    let text = source.to_string_lossy().into_owned();
+    if !state
+        .suppressed
+        .iter()
+        .any(|s| source_key(s) == source_key(&text))
+    {
+        println!(
+            "[dcx-host] start flat: {} '{}' — keeping untouched",
+            reason, file
+        );
+        state.suppressed.push(text);
+    }
+}
+
 fn make_copy(state: &State, folder: &str, child: &Child) -> Option<CopyState> {
     let root = user_programs()?;
     fs::create_dir_all(&root).ok()?;
-    let file = format!("{}.{}", sanitize(&child.label), child.ext);
+    let file = destination_file(child);
     let lower = file.to_lowercase();
     if state.copies.iter().any(|c| c.file.to_lowercase() == lower) {
         return None;
     }
     let dest = root.join(&file);
     if dest.exists() {
-        eprintln!(
-            "[dcx-host] start flat: keep existing shortcut {} (not overwriting)",
-            dest.display()
-        );
         return None;
     }
     if let Err(e) = fs::copy(&child.source, &dest) {
@@ -578,7 +593,7 @@ fn reconcile(state: &mut State) -> bool {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
 
-        let suppressed: HashSet<String> = state
+        let mut suppressed: HashSet<String> = state
             .suppressed
             .iter()
             .map(|s| source_key(s))
@@ -592,6 +607,13 @@ fn reconcile(state: &mut State) -> bool {
         for child in children {
             let key = child.source.to_string_lossy().to_lowercase();
             if existing.contains(&key) || suppressed.contains(&key) {
+                continue;
+            }
+            let file = destination_file(&child);
+            if root.join(&file).exists() {
+                suppress_source(state, &child.source, &file, "existing shortcut");
+                suppressed.insert(key);
+                changed = true;
                 continue;
             }
             if let Some(copy) = make_copy(state, &folder.label, &child) {
@@ -722,12 +744,18 @@ pub fn spawn() {
                         label: label.clone(),
                         dirs,
                     });
+                    let root = user_programs();
                     for child in children {
                         if state
                             .suppressed
                             .iter()
                             .any(|s| source_key(s) == source_key(&child.source.to_string_lossy()))
                         {
+                            continue;
+                        }
+                        let file = destination_file(&child);
+                        if root.as_ref().is_some_and(|r| r.join(&file).exists()) {
+                            suppress_source(&mut state, &child.source, &file, "existing shortcut");
                             continue;
                         }
                         if let Some(copy) = make_copy(&state, &label, &child) {
