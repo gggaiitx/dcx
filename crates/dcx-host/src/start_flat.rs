@@ -43,6 +43,10 @@ struct State {
     folders: Vec<FolderState>,
     #[serde(default)]
     copies: Vec<CopyState>,
+    /// Source shortcut paths the user deleted from the flat list; they are
+    /// not recreated on the next reconcile.
+    #[serde(default)]
+    suppressed: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -217,6 +221,10 @@ fn is_uninstall(text: &str) -> bool {
 
 fn label_key(label: &str) -> String {
     label.trim().to_lowercase()
+}
+
+fn source_key(source: &str) -> String {
+    source.to_lowercase()
 }
 
 fn sanitize(label: &str) -> String {
@@ -489,6 +497,17 @@ fn reconcile(state: &mut State) -> bool {
             }
             state.copies = kept;
             state.folders.remove(idx);
+            // Drop stale user-removal marks for a folder that is gone, so a
+            // later reinstall of the app is not pre-suppressed.
+            let dir_keys: Vec<String> = folder
+                .dirs
+                .iter()
+                .map(|d| d.to_lowercase())
+                .collect();
+            state.suppressed.retain(|s| {
+                let key = s.to_lowercase();
+                !dir_keys.iter().any(|d| key.starts_with(d))
+            });
             changed = true;
             continue;
         }
@@ -504,14 +523,19 @@ fn reconcile(state: &mut State) -> bool {
             .collect();
 
         let mut kept = Vec::new();
+        let mut to_suppress: Vec<String> = Vec::new();
         for copy in state.copies.drain(..) {
             if copy.folder.to_lowercase() == fkey {
+                let source_ok = desired.contains(&copy.source.to_lowercase())
+                    && Path::new(&copy.source).exists();
                 let owned = root.join(&copy.file).exists();
-                if desired.contains(&copy.source.to_lowercase())
-                    && Path::new(&copy.source).exists()
-                    && owned
-                {
+                if source_ok && owned {
                     kept.push(copy);
+                } else if source_ok && !owned {
+                    // The user removed this shortcut from the Programs root:
+                    // remember that choice instead of recreating it next tick.
+                    to_suppress.push(copy.source.clone());
+                    changed = true;
                 } else {
                     remove_copy(&root, &copy);
                     changed = true;
@@ -521,11 +545,43 @@ fn reconcile(state: &mut State) -> bool {
             }
         }
         state.copies = kept;
+        for source in to_suppress {
+            if !state
+                .suppressed
+                .iter()
+                .any(|s| source_key(s) == source_key(&source))
+            {
+                println!(
+                    "[dcx-host] start flat: '{}' removed by user — not restoring",
+                    Path::new(&source)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| source.clone())
+                );
+                state.suppressed.push(source);
+            }
+        }
+        // A suppressed shortcut whose source disappeared is stale; drop the
+        // mark so a later reinstall can surface it again.
+        let dir_keys: Vec<String> = dirs
+            .iter()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .collect();
+        state.suppressed.retain(|s| {
+            let key = s.to_lowercase();
+            let in_folder = dir_keys.iter().any(|d| key.starts_with(d));
+            !in_folder || Path::new(s).exists()
+        });
         state.folders[idx].dirs = dirs
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
 
+        let suppressed: HashSet<String> = state
+            .suppressed
+            .iter()
+            .map(|s| source_key(s))
+            .collect();
         let existing: HashSet<String> = state
             .copies
             .iter()
@@ -533,7 +589,8 @@ fn reconcile(state: &mut State) -> bool {
             .map(|c| c.source.to_lowercase())
             .collect();
         for child in children {
-            if existing.contains(&child.source.to_string_lossy().to_lowercase()) {
+            let key = child.source.to_string_lossy().to_lowercase();
+            if existing.contains(&key) || suppressed.contains(&key) {
                 continue;
             }
             if let Some(copy) = make_copy(state, &folder.label, &child) {
@@ -655,6 +712,13 @@ pub fn spawn() {
                         dirs,
                     });
                     for child in children {
+                        if state
+                            .suppressed
+                            .iter()
+                            .any(|s| source_key(s) == source_key(&child.source.to_string_lossy()))
+                        {
+                            continue;
+                        }
                         if let Some(copy) = make_copy(&state, &label, &child) {
                             state.copies.push(copy);
                             added += 1;
